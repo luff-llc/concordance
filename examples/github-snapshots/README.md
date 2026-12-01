@@ -11,8 +11,9 @@ commit for a merged PR and the head otherwise. `head` always selects the PR head
 `merge` requires a merged PR. The adapter collects check runs for the full
 selected SHA (including reruns) and rejects a run with a missing or different
 head SHA. It reads the PR before and after collecting the pages to detect a
-changed head or merge revision. This is not an atomic view of comment edits or
-check status updates.
+changed head, a change in merge status, or a changed merge SHA for a merged PR.
+An unmerged PR's test-merge SHA is never selected and does not have to stay
+stable. This is not an atomic view of comment edits or check status updates.
 
 Replay the synthetic cases without GitHub CLI access:
 
