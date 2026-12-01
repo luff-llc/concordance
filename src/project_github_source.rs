@@ -485,9 +485,12 @@ fn check_suite_count(
             page.total_count
         ));
     }
-    if page.total_count > 0 && page.check_suites.is_empty() {
+    let expected_rows = usize::from(page.total_count > 0);
+    if page.check_suites.len() != expected_rows {
         return fail(format!(
-            "GitHub {name} has a positive check suite count but no rows"
+            "GitHub {name} has {} check suite rows, expected {expected_rows} for total_count {}",
+            page.check_suites.len(),
+            page.total_count
         ));
     }
     for suite in page.check_suites {
@@ -1016,7 +1019,7 @@ mod tests {
             (serde_json::json!(true), "expected a sequence"),
             (
                 serde_json::json!([]),
-                "positive check suite count but no rows",
+                "has 0 check suite rows, expected 1 for total_count 1",
             ),
         ];
         for name_with_bad_page in ["check-suites-1.json", "check-suites-end.json"] {
@@ -1034,6 +1037,32 @@ mod tests {
                 assert!(
                     message.contains(name_with_bad_page) && message.contains(reason),
                     "{message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_surplus_check_suite_rows() {
+        let suite = serde_json::json!({"head_sha": "abcdef1234567890abcdef1234567890abcdef12"});
+        for invalid_page in ["check-suites-1.json", "check-suites-end.json"] {
+            for total in [0, 1] {
+                let rows = vec![&suite; total + 1];
+                let error = merged_with(|name, _| {
+                    (name == invalid_page).then(|| {
+                        Ok(serde_json::to_vec(&serde_json::json!({
+                            "total_count": total,
+                            "check_suites": rows
+                        }))?)
+                    })
+                })
+                .expect_err("the suite response must honor per_page=1 and total_count");
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "GitHub {invalid_page} has {} check suite rows, expected {total} for total_count {total}",
+                        rows.len()
+                    )
                 );
             }
         }

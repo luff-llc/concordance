@@ -42,8 +42,9 @@ GitHub returns runs from only the 1,000 most recent check suites on a commit.
 The adapter reads the check suite count before and after fetching runs. It
 rejects the snapshot if either count exceeds 1,000 or if the counts differ,
 because it cannot establish completeness. Each response must contain a
-`check_suites` array with at least one row if the count is positive. Every row
-must carry a full head SHA that matches the selected commit, ignoring case.
+`check_suites` array with zero rows if the count is zero and exactly one row
+otherwise. Any returned row must carry a full head SHA that matches the
+selected commit, ignoring case.
 
 For the paginated collections, start `N` at 1 and request `per_page=100`, up to
 ten pages per collection. An array collection ends with a page of fewer than
