@@ -327,6 +327,16 @@ pub fn parse(text: &str) -> Result<Record, Problems> {
     }
 }
 
+fn schema_check<T: Serialize>(record: &T, kind: &str, problems: &mut Problems) {
+    match serde_json::to_value(record)
+        .map_err(|e| e.to_string())
+        .and_then(|value| schema::violations_of(&value, SCHEMA, kind).map_err(|e| e.to_string()))
+    {
+        Ok(errors) => problems.extend(errors.into_iter().map(|e| format!("{kind}: {e}"))),
+        Err(e) => problems.push(format!("{kind}: schema: {e}")),
+    }
+}
+
 fn non_string_key(value: &serde_yaml::Value) -> Option<serde_yaml::Value> {
     match value {
         serde_yaml::Value::Mapping(map) => map.iter().find_map(|(k, v)| {
@@ -625,6 +635,8 @@ pub struct Assessment {
 /// Check a check against the claim it names, and assess it.
 pub fn assess(claim: &Claim, check: &Check) -> Result<Assessment, Problems> {
     let mut problems = Vec::new();
+    schema_check(claim, "claim", &mut problems);
+    schema_check(check, "check", &mut problems);
     check_claim(claim, &mut problems);
     check_check(check, &mut problems);
     if check.claim != claim.id {
@@ -1131,6 +1143,17 @@ mod tests {
             .expect_err("stale unit outcome")
             .join("\n");
         assert!(text.contains("outcome"), "{text}");
+        let mut edited = check(CHECK);
+        edited.version = 2;
+        edited.commit = "34ef75b".into();
+        let text = assess(&claim(CLAIM), &edited)
+            .expect_err("schema")
+            .join("\n");
+        assert!(
+            text.contains("version") && text.contains("commit"),
+            "{text}"
+        );
+        assert!(assess(&claim(CLAIM), &check(CHECK)).is_ok());
     }
 
     #[test]
