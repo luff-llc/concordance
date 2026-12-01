@@ -438,7 +438,7 @@ fn exact_integer(written: &str) -> Option<Value> {
     // digits × 10^scale, where scale counts the zeros after the digits.
     let point =
         (i64::try_from(whole.len()).ok()? - i64::try_from(leading).ok()?).checked_add(exponent)?;
-    let scale = point - i64::try_from(digits.len()).ok()?;
+    let scale = point.checked_sub(i64::try_from(digits.len()).ok()?)?;
     if !(0..=20).contains(&scale) {
         return None;
     }
@@ -1940,6 +1940,8 @@ mod tests {
         assert_eq!(exact_integer("0.0e5"), Some(Value::from(0u64)));
         assert_eq!(exact_integer("18446744073709551616.0"), None);
         assert_eq!(exact_integer(".inf"), None);
+        assert_eq!(exact_integer("0.1e-9223372036854775808"), None);
+        assert_eq!(exact_integer("1e9223372036854775807"), None);
     }
 
     #[test]
