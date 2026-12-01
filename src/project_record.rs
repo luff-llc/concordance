@@ -360,33 +360,51 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
     let text = String::from_utf8(bytes).map_err(|_| vec!["not UTF-8".to_string()])?;
     let record = parse(text.strip_prefix('\u{feff}').unwrap_or(&text))?;
     let full = fs::canonicalize(path).map_err(|e| vec![e.to_string()])?;
-    let directory = full
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|n| n.to_str());
-    let expected = match directory {
-        Some("claims") => Some("claim"),
-        Some("checks") => Some("check"),
-        _ => None,
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
     };
-    if let Some(expected) = expected {
-        let mut problems = Vec::new();
-        if record.kind() != expected {
-            problems.push(format!(
-                "a {} in {}s/; it belongs in {}s/",
-                record.kind(),
-                expected,
-                record.kind()
-            ));
-        }
-        if full.file_name().and_then(|n| n.to_str()) != Some(&format!("{}.yaml", record.id())) {
-            problems.push(format!("file must be named {}.yaml", record.id()));
-        }
-        if !problems.is_empty() {
-            return Err(problems);
+    let listed = fs::canonicalize(parent)
+        .map_err(|e| vec![e.to_string()])?
+        .join(path.file_name().unwrap_or_default());
+    let mut problems = Vec::new();
+    for location in [&listed, &full] {
+        for problem in layout_problems(&record, location) {
+            if !problems.contains(&problem) {
+                problems.push(problem);
+            }
         }
     }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
     Ok(record)
+}
+
+/// What is wrong with `record` living at `location` (a canonical directory plus file name).
+fn layout_problems(record: &Record, location: &Path) -> Problems {
+    let mut problems = Vec::new();
+    let expected = match location
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+    {
+        Some("claims") => "claim",
+        Some("checks") => "check",
+        _ => return problems,
+    };
+    if record.kind() != expected {
+        problems.push(format!(
+            "a {} in {}s/; it belongs in {}s/",
+            record.kind(),
+            expected,
+            record.kind()
+        ));
+    }
+    if location.file_name().and_then(|n| n.to_str()) != Some(&format!("{}.yaml", record.id())) {
+        problems.push(format!("file must be named {}.yaml", record.id()));
+    }
+    problems
 }
 
 fn check_attribution(at: &str, a: &Attribution, problems: &mut Problems) {
@@ -1216,7 +1234,7 @@ mod tests {
         )
         .expect("link");
         let text = RecordSet::load(&root).expect_err("kind").join("\n");
-        assert!(text.contains("a claim listed in checks/"), "{text}");
+        assert!(text.contains("a claim in checks/"), "{text}");
         fs::remove_file(root.join(format!("checks/{id}.yaml"))).expect("rm");
         std::os::unix::fs::symlink(
             root.join(format!("store/{id}.yaml")),
@@ -1244,6 +1262,17 @@ mod tests {
             .expect_err("resolved name")
             .join("\n");
         assert!(text.contains("file must be named"), "{text}");
+        fs::write(root.join(format!("claims/{id}.yaml")), CLAIM).expect("write");
+        std::os::unix::fs::symlink(
+            root.join(format!("claims/{id}.yaml")),
+            root.join("claims/misnamed.yaml"),
+        )
+        .expect("link");
+        let text = load(root.join("claims/misnamed.yaml"))
+            .expect_err("link name")
+            .join("\n");
+        assert!(text.contains("file must be named"), "{text}");
+        assert!(load(root.join(format!("claims/{id}.yaml"))).is_ok());
         let _ = fs::remove_dir_all(&root);
     }
 
