@@ -331,7 +331,8 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
     let bytes = fs::read(path).map_err(|e| vec![e.to_string()])?;
     let text = String::from_utf8(bytes).map_err(|_| vec!["not UTF-8".to_string()])?;
     let record = parse(text.strip_prefix('\u{feff}').unwrap_or(&text))?;
-    let directory = path
+    let full = fs::canonicalize(path).map_err(|e| vec![e.to_string()])?;
+    let directory = full
         .parent()
         .and_then(Path::file_name)
         .and_then(|n| n.to_str());
@@ -952,6 +953,19 @@ mod tests {
             &format!("commit: {}\ncommit: ", "0".repeat(40)),
         );
         assert!(problems(&twice).contains("duplicate entry"));
+    }
+
+    #[test]
+    fn layout_does_not_depend_on_path_spelling() {
+        let root =
+            std::env::temp_dir().join(format!("concordance-spelling-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("claims/sub")).expect("mkdir");
+        fs::write(root.join("claims/misnamed.yaml"), CHECK).expect("write");
+        let relative = root.join("claims/sub/../misnamed.yaml");
+        let text = load(&relative).expect_err("misplaced check").join("\n");
+        assert!(text.contains("belongs in checks/"), "{text}");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
