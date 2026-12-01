@@ -1,0 +1,182 @@
+# Local packaging and hosted staging checks from 2026-12-01.
+# Packaging paths start at the named app checkout.
+version = 1
+
+[[packaging]]
+catalog = "tawny"
+target = "android"
+artifact = "build/ports/tawny-debug.apk"
+release = "2026-12-01 local debug"
+status = "confirmed"
+evidence = [
+  "SHA-256 97a5822b1d4026d9db7101c3442e8416f9b12b7154e5e1e40921e4e0556183a0",
+  "APK contains AndroidManifest.xml, classes.dex and libcolophon_ffi.so for arm64-v8a and x86_64",
+]
+
+[[packaging]]
+catalog = "tawny"
+target = "web"
+artifact = "build/ports/tawny-web.zip"
+release = "2026-12-01 local web"
+status = "confirmed"
+evidence = [
+  "SHA-256 3f707b623efd0236baa9a0c744a03fcf7cbc75dd504faae3dd47dff9d615b854",
+  "Web ZIP contains index.html, app.js, colophon.wasm and manifest.webmanifest",
+]
+
+[[packaging]]
+catalog = "sepia"
+target = "android"
+artifact = "build/ports/sepia-debug.apk"
+release = "2026-12-01 local debug"
+status = "confirmed"
+evidence = [
+  "SHA-256 3096bf46c731ebc089dcae638f6d22635222262f84e822f02930e8e82c1c0450",
+  "APK contains AndroidManifest.xml, classes.dex and libcolophon_ffi.so for arm64-v8a and x86_64",
+]
+
+[[packaging]]
+catalog = "sepia"
+target = "web"
+artifact = "build/ports/sepia-web.zip"
+release = "2026-12-01 local web"
+status = "confirmed"
+evidence = [
+  "SHA-256 e35da9a20dd7658f689c6d75e49da0be6044481dee01913337f5eaa0ff7677d3",
+  "Web ZIP contains index.html, app.js, colophon.wasm and manifest.webmanifest",
+]
+
+# Each app's staging Worker serves its web app and its downloadable staging APK.
+[[deployment]]
+catalog = "tawny"
+target = "android"
+artifact = "org.luff.tawny.staging APK"
+release = "staging Worker eca5e4e1-228b-416f-bcf3-0aebfa62d89d"
+status = "confirmed"
+evidence = [
+  "HTTPS GET https://tawny.toolsperson.com/downloads/tawny-staging.apk returned 56656543 bytes",
+  "Download matched the local staging APK, SHA-256 6d70b4f0bba423388532f34e177028e8438c1a19182a604263210b5b72d38564",
+]
+
+[[deployment]]
+catalog = "tawny"
+target = "web"
+artifact = "Tawny web app"
+release = "staging Worker eca5e4e1-228b-416f-bcf3-0aebfa62d89d"
+status = "confirmed"
+evidence = ["Full HTTPS GET of the Tawny staging web app succeeded at https://tawny.toolsperson.com"]
+
+[[deployment]]
+catalog = "sepia"
+target = "android"
+artifact = "org.luff.sepia.staging APK"
+release = "staging Worker 85968b63-3044-439d-9027-30060812b506"
+status = "confirmed"
+evidence = [
+  "HTTPS GET https://sepia.toolsperson.com/downloads/sepia-staging.apk returned 48982635 bytes",
+  "Download matched the local staging APK, SHA-256 3245022df1d66b9a7d15972b985f0b94e31233401be3052860378d386ea0383b",
+]
+
+[[deployment]]
+catalog = "sepia"
+target = "web"
+artifact = "Sepia web app"
+release = "staging Worker 85968b63-3044-439d-9027-30060812b506"
+status = "confirmed"
+evidence = ["Full HTTPS GET of the Sepia staging web app succeeded at https://sepia.toolsperson.com"]
+
+# These four rows cover the signed request QR scanned inside Taupe on Android.
+# Write includes read. The joining consumer requests exactly one namespace.
+[[prerequisites]]
+catalog = "tawny"
+target = "android"
+behavior = "library.join-library"
+provider_app = "taupe"
+provider_platform = "android"
+required_grant = "reading.saved:write"
+status = "pending"
+evidence = [
+  "tawny/android/tawny-colophon/src/main/kotlin/org/luff/tawny/colophon/LibraryMember.kt checks reading.saved write",
+  "sepia/build/ports/taupe-approval-check.md records the local Taupe Android scope test",
+]
+
+[[prerequisites]]
+catalog = "tawny"
+target = "web"
+behavior = "library.join-library"
+provider_app = "taupe"
+provider_platform = "android"
+required_grant = "reading.saved:write"
+status = "pending"
+evidence = [
+  "tawny/web/src/app.ts selects reading.saved and tawny/packages/SuiteJoinWeb/invitation.ts requests write",
+  "sepia/build/ports/taupe-approval-check.md records the local Taupe Android scope test",
+]
+
+[[prerequisites]]
+catalog = "sepia"
+target = "android"
+behavior = "library.join-library"
+provider_app = "taupe"
+provider_platform = "android"
+required_grant = "reading.books:write"
+status = "pending"
+evidence = [
+  "sepia/spec/sepia/catalog/library.yaml specifies Books read and write",
+  "sepia/build/ports/taupe-approval-check.md records the local Taupe Android scope test",
+]
+
+[[prerequisites]]
+catalog = "sepia"
+target = "web"
+behavior = "library.join-library"
+provider_app = "taupe"
+provider_platform = "android"
+required_grant = "reading.books:write"
+status = "pending"
+evidence = [
+  "sepia/web/README.md specifies reading.books read and write",
+  "sepia/build/ports/taupe-approval-check.md records the local Taupe Android scope test",
+]
+
+# Browser requests to the staging Home use the deployed app's exact origin.
+[[prerequisites]]
+catalog = "tawny"
+target = "web"
+behavior = "library.join-library"
+provider_app = "colophon-home"
+provider_platform = "web"
+required_grant = "Allow origin https://tawny.toolsperson.com"
+status = "confirmed"
+evidence = ["OPTIONS https://colophon-cloud.toolsperson.com/authority?after=0&limit=64 returned Access-Control-Allow-Origin for https://tawny.toolsperson.com"]
+
+[[prerequisites]]
+catalog = "sepia"
+target = "web"
+behavior = "library.join-library"
+provider_app = "colophon-home"
+provider_platform = "web"
+required_grant = "Allow origin https://sepia.toolsperson.com"
+status = "confirmed"
+evidence = ["OPTIONS https://colophon-cloud.toolsperson.com/authority?after=0&limit=64 returned Access-Control-Allow-Origin for https://sepia.toolsperson.com"]
+
+# Android passkey association is independent of camera-scanned QR approval.
+[[prerequisites]]
+catalog = "tawny"
+target = "android"
+behavior = "library.join-library"
+provider_app = "luff-id"
+provider_platform = "web"
+required_grant = "Passkey association for org.luff.tawny.staging and its signing certificate"
+status = "pending"
+evidence = ["https://id.toolsperson.com/.well-known/assetlinks.json intentionally omits the shared staging signer"]
+
+[[prerequisites]]
+catalog = "sepia"
+target = "android"
+behavior = "library.join-library"
+provider_app = "luff-id"
+provider_platform = "web"
+required_grant = "Passkey association for org.luff.sepia.staging and its signing certificate"
+status = "pending"
+evidence = ["https://id.toolsperson.com/.well-known/assetlinks.json intentionally omits the shared staging signer"]

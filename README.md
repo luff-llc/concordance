@@ -25,6 +25,7 @@ concordance validate path/to/catalog --root ios=../apple-reference --require-roo
 concordance report path/to/catalog --out parity.md
 concordance drift path/to/catalog --root ios=../apple-reference --platform ios
 concordance next path/to/catalog --platform android --limit 10 --details
+concordance rollout spec/tawny spec/sepia --platform android --platform web --evidence ports.toml
 concordance entry path/to/catalog player.skip-forward --format brief --details
 concordance ids path/to/catalog --platform kotlin --out Ids.kt --package org.example
 concordance journeys path/to/catalog --platform swift --out Tests/Journeys
@@ -56,6 +57,8 @@ spec/<app>` for per-area audit briefs; `concordance guide spec/<app>` prints the
 In a repository holding several apps, `init` lists them and suggests `--scope` runs (for
 example `concordance init --app taupe --scope apps/suite/Taupe --scope android/taupe-app`).
 See [Adopting](docs/adopt.md).
+
+For a multi-app port, preview every behavior on each target and track independent verification, package receipts, deployment receipts and cross-app prerequisites. [Rollout reporting](docs/rollout.md)
 
 Validation collects schema, identity, dependency, retirement, and evidence problems in
 one sorted report. External checkouts can be supplied with repeatable
