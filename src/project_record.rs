@@ -371,7 +371,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
     // real spelling, even where the filesystem ignores case.
     let linked = fs::symlink_metadata(&listed).is_ok_and(|m| m.file_type().is_symlink());
     let mut problems = Vec::new();
-    for location in [Some(&listed).filter(|_| linked), Some(&full)]
+    for location in [linked.then_some(&listed), Some(&full)]
         .into_iter()
         .flatten()
     {
