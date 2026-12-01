@@ -40,9 +40,9 @@ pub fn exact_commit(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Whether two IDs name the same person or agent, ignoring case and surrounding space.
+/// Whether two IDs name the same person or agent, ignoring (Unicode) case and surrounding space.
 pub fn same_identity(a: &str, b: &str) -> bool {
-    a.trim().eq_ignore_ascii_case(b.trim())
+    a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
 pub fn validate(value: &Value) -> Result<()> {
