@@ -321,7 +321,7 @@
         },
         "reason": {
           "$ref": "#/$defs/text",
-          "description": "Why the unit did not run; required for not-run."
+          "description": "Why the unit did not run; required for a not-run unit without steps and only allowed on not-run units."
         },
         "notes": {
           "$ref": "#/$defs/text"

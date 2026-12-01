@@ -644,17 +644,23 @@ fn check_step(at: &str, step: &Step, problems: &mut Problems) {
     }
     if let Some(journey) = &step.journey {
         let (path, _) = crate::split_anchor(journey);
-        if path.trim().is_empty() {
+        if !schema::names_evidence(path) {
             problems.push(format!("{at}.journey: needs a file path"));
         }
-        if journey
+        if !journey
             .split_once('#')
-            .is_some_and(|(_, test)| test.trim().is_empty())
+            .is_some_and(|(_, test)| schema::names_evidence(test))
         {
-            problems.push(format!("{at}.journey: names no test after #"));
+            problems.push(format!(
+                "{at}.journey: needs a test name after # (path#Suite.test)"
+            ));
         }
     }
-    if step.capture.as_deref().is_some_and(|c| c.trim().is_empty()) {
+    if step
+        .capture
+        .as_deref()
+        .is_some_and(|c| !schema::names_evidence(c))
+    {
         problems.push(format!("{at}.capture: blank"));
     }
     if step.argv.is_empty() && (step.exit_code.is_some() || step.expected_exit_code.is_some()) {
@@ -749,6 +755,11 @@ fn check_check(check: &Check, problems: &mut Problems) {
         }
         if derived == Outcome::NotRun && unit.steps.is_empty() && unit.reason.is_none() {
             problems.push(format!("{at}.reason: say why the unit did not run"));
+        }
+        if derived != Outcome::NotRun && unit.reason.is_some() {
+            problems.push(format!(
+                "{at}.reason: only for units that did not run; use notes"
+            ));
         }
         if derived != Outcome::NotRun
             && unit.evidence.is_empty()
@@ -1239,6 +1250,24 @@ mod tests {
     }
 
     #[test]
+    fn invisible_captures_and_reasons_on_run_units_are_rejected() {
+        let capture: Step = serde_yaml::from_str(
+            "method: capture\ncapture: \"\u{200B}\"\noutcome: passed\nevidence: [{kind: file, ref: a.png}]\n",
+        )
+        .expect("step");
+        let mut found = Vec::new();
+        check_step("$", &capture, &mut found);
+        assert!(found.join("\n").contains("capture: blank"));
+        assert!(CHECK.contains("  - unit: lint\n"));
+        let text = problems(&edit(
+            CHECK,
+            "  - unit: lint\n",
+            "  - unit: lint\n    reason: No runner was available.\n",
+        ));
+        assert!(text.contains("only for units that did not run"), "{text}");
+    }
+
+    #[test]
     fn journey_anchors_name_a_test() {
         let step = |journey: &str| -> Problems {
             let step: Step = serde_yaml::from_str(&format!(
@@ -1250,10 +1279,19 @@ mod tests {
             problems
         };
         assert!(step("tests/a.rs#Suite.method").is_empty());
-        assert!(step("tests/a.rs#").join("\n").contains("names no test"));
+        assert!(step("tests/a.rs#").join("\n").contains("needs a test name"));
         assert!(step("\"tests/a.rs#   \"")
             .join("\n")
-            .contains("names no test"));
+            .contains("needs a test name"));
+        for journey in ["tests/a.rs", "\"tests/a.rs#\u{200B}\""] {
+            assert!(
+                step(journey).join("\n").contains("needs a test name"),
+                "{journey}"
+            );
+        }
+        assert!(step("\"\u{200B}#Suite.method\"")
+            .join("\n")
+            .contains("needs a file path"));
         assert!(step("\"   #Suite.method\"")
             .join("\n")
             .contains("needs a file path"));

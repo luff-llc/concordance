@@ -43,8 +43,8 @@ directory.
 
 Both kinds carry `record` (`claim` or `check`), `version: 1`, `repository` (where the
 commit lives) and `commit`: a full lowercase 40-character SHA-1 or 64-character SHA-256.
-An abbreviated commit is rejected. Catalog verifications tolerate one with a warning
-(see [format](format.md)); a record has no older form to stay compatible with.
+An abbreviated commit is rejected, as it is in a catalog verification (see
+[format](format.md)).
 
 ## Claim
 
@@ -115,14 +115,14 @@ Each step has a `method` and an `outcome` (`passed`, `failed` or `not-run`):
 | Method | Names | Notes |
 | --- | --- | --- |
 | `command` | `argv`, the exact argument vector, program first | |
-| `journey` | `journey`, a test reference in catalog form (`path#Suite.method`) | `argv` optional: how it was run |
+| `journey` | `journey`, a test reference in catalog form (`path#Suite.method`); both the path and the test name are required | `argv` optional: how it was run |
 | `capture` | `capture`, a capture key (`screen.state`) or capture file | |
 | `inspection` | evidence of what was inspected | |
 
 A step with `argv` that ran records its observed `exit_code`. It passed exactly when the
 exit code equals `expected_exit_code` (default 0), so a step that checks a rejection
 records `expected_exit_code: 1`. A step with no `argv` has no exit code. A `not-run` step
-has no exit code and says why in `reason`; only `not-run` steps have a `reason`.
+has no exit code and says why in `reason`; only `not-run` steps have a `reason`. Use `notes` for remarks on work that ran.
 
 ### Outcomes
 
@@ -131,7 +131,8 @@ Outcomes are derived bottom-up, and each stored outcome must equal its derivatio
 - A unit is `failed` if any step failed, `passed` if every step passed, `not-run` if no
   step ran (or it has no steps), and `partial` otherwise (some passed, the rest did not
   run).
-- A `not-run` unit without steps says why in `reason`. A unit that ran cites at least
+- A `not-run` unit without steps says why in `reason`; only a `not-run` unit has a
+  `reason`. A unit that ran cites at least
   one evidence reference, on the unit or on a step.
 - The check's outcome is not stored. It combines the outcome of every claim unit the same
   way; a unit the check does not mention counts as `not-run`.
@@ -160,7 +161,8 @@ attribution:
 
 No identity field may be blank; write `unknown` instead. Every text field (statements,
 reasons, evidence references, capture and journey references) needs a non-whitespace
-character. So does a command's program name (`argv[0]`) and each
+character, and a capture key, journey path or journey test name needs a letter or digit
+(as catalog evidence does), so an invisible character such as U+200B names nothing. So does a command's program name (`argv[0]`) and each
 `environment.tools` name; later arguments are kept verbatim. A delegator that names the
 author is rejected; omit it when nobody else handed the work
 over. Human authors may omit `harness` and `model`.
