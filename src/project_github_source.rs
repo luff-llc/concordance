@@ -351,6 +351,17 @@ pub fn fetch(repository: &str, number: u32, revision: Revision) -> Result<Snapsh
     collect(target, |_, endpoint| gh_get(endpoint))
 }
 
+/// Resolve only the PR head for an addressed request, with the same identity and URL
+/// checks as the full snapshot. Reading a single claim requires no CI or comment pages.
+pub(crate) fn fetch_head(repository: &str, number: u32) -> Result<String> {
+    let target = Target { repository: repository.into(), number, revision: Revision::Head };
+    target.validate()?;
+    let path = format!("repos/{repository}/pulls/{number}");
+    let pull: Pull = response("pull", gh_get(&path))?;
+    target.validate_pull(&pull)?;
+    Ok(pull.head.sha)
+}
+
 /// Read saved JSON response bodies, applying the same validation as a live fetch.
 pub fn replay(directory: impl AsRef<Path>) -> Result<Snapshot> {
     let directory = directory.as_ref();

@@ -186,3 +186,21 @@ pub(super) fn collect(set: &mut RecordSet, repo: &str, revision: &str, branch: &
     }
     Ok(pin)
 }
+
+/// Read one immutable claim at a pinned evidence-branch head, with no unrelated record reads.
+pub(super) fn claim_at(
+    repo: &str, revision: &str, branch: &str, id: &str,
+) -> Result<(String, Option<project_record::Claim>)> {
+    let repo = checked_slug(repo)?;
+    if !crate::schema::exact_commit(revision) || !crate::schema::valid_record_id(id) {
+        return Err("invalid published claim coordinates".into());
+    }
+    let pin = head(repo, branch)?;
+    let claim = match existing(repo, &pin, revision, id)? {
+        None => None,
+        Some(Record::Claim(claim)) if claim.id == id && claim.commit == revision &&
+            checked_slug(&claim.repository)?.eq_ignore_ascii_case(repo) => Some(claim),
+        Some(_) => return Err("published claim differs from its record ID, repository, revision or kind".into()),
+    };
+    Ok((pin, claim))
+}

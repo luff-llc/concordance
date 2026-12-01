@@ -94,7 +94,7 @@ pub(super) struct CheckArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Observations {
+pub(super) struct Observations {
     environment: Environment,
     units: Vec<ObservedUnit>,
     notes: Option<String>,
@@ -116,18 +116,27 @@ pub(super) fn check(args: CheckArgs) -> Result<()> {
         return Err("expected an original claim file".into());
     };
     let observed: Observations = serde_yaml::from_reader(std::fs::File::open(args.observations)?)?;
+    let check = compose_check(&claim, args.id, args.at, args.attribution.into_record(), args.supersedes, observed)?;
+    print!("{}", serde_yaml::to_string(&check)?);
+    Ok(())
+}
+
+/// Both the CLI and a bound participant derive unit outcomes from the same observations.
+pub(super) fn compose_check(
+    claim: &Claim, id: String, at: String, attribution: Attribution, supersedes: Option<String>,
+    observed: Observations,
+) -> Result<Check> {
     let units = observed.units.into_iter().map(|row| UnitResult {
         outcome:Outcome::combine(row.steps.iter().map(|step| Outcome::from(step.outcome))),
         unit:row.unit, steps:row.steps, environment:row.environment,
         evidence:row.evidence, reason:row.reason, notes:row.notes,
     }).collect();
-    let check = Check { record:"check".into(), version:1, id:args.id, supersedes:args.supersedes,
+    let check = Check { record:"check".into(), version:1, id, supersedes,
         claim:claim.id.clone(), repository:claim.repository.clone(), commit:claim.commit.clone(),
-        at:args.at, attribution:args.attribution.into_record(), environment:observed.environment,
+        at, attribution, environment:observed.environment,
         units, notes:observed.notes };
     let yaml = serde_yaml::to_string(&check)?;
     record::parse(&yaml).map_err(problem)?;
-    record::assess(&claim, &check).map_err(problem)?;
-    print!("{yaml}");
-    Ok(())
+    record::assess(claim, &check).map_err(problem)?;
+    Ok(check)
 }
