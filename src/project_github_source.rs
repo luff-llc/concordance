@@ -261,6 +261,13 @@ impl<'a> ApiUrl<'a> {
     }
 }
 
+fn is_full_sha(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64)
+        && sha
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
 impl Target {
     fn validate(&self) -> Result<()> {
         let valid_owner = |s: &str| {
@@ -299,17 +306,11 @@ impl Target {
         {
             return fail("GitHub pull response does not match the requested repository and number");
         }
-        let valid_sha = |sha: &str| {
-            matches!(sha.len(), 40 | 64)
-                && sha
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        };
-        if !valid_sha(&pull.head.sha)
+        if !is_full_sha(&pull.head.sha)
             || pull
                 .merge_commit_sha
                 .as_deref()
-                .is_some_and(|sha| !valid_sha(sha))
+                .is_some_and(|sha| !is_full_sha(sha))
         {
             return fail("GitHub pull response does not contain full revision SHAs");
         }
@@ -524,7 +525,19 @@ fn collect(
         "reviews",
         &format!("{pull_path}/reviews"),
         |item: &Review| item.id,
-        |batch| {
+        |batch: Vec<Review>| {
+            for item in &batch {
+                if item
+                    .commit_id
+                    .as_deref()
+                    .is_some_and(|sha| !is_full_sha(sha))
+                {
+                    return fail(format!(
+                        "GitHub review {} commit_id is not a full revision SHA",
+                        item.id
+                    ));
+                }
+            }
             parent_page(batch, "review", pull_url, |item: &Review| {
                 (item.id, &item.pull_request_url)
             })
@@ -535,7 +548,20 @@ fn collect(
         "inline-comments",
         &format!("{pull_path}/comments"),
         |item: &InlineComment| item.id,
-        |batch| {
+        |batch: Vec<InlineComment>| {
+            for item in &batch {
+                for (field, sha) in [
+                    ("commit_id", &item.commit_id),
+                    ("original_commit_id", &item.original_commit_id),
+                ] {
+                    if !is_full_sha(sha) {
+                        return fail(format!(
+                            "GitHub inline comment {} {field} is not a full revision SHA",
+                            item.id
+                        ));
+                    }
+                }
+            }
             parent_page(batch, "inline comment", pull_url, |item: &InlineComment| {
                 (item.id, &item.pull_request_url)
             })
@@ -765,6 +791,40 @@ mod tests {
         })?;
         assert_eq!(deleted_commit.reviews[0].id, 5001);
         assert_eq!(deleted_commit.reviews[0].commit_id, None);
+        Ok(())
+    }
+
+    #[test]
+    fn requires_full_revision_shas_on_reviews_and_inline_comments() -> Result<()> {
+        for (file, field, source) in [
+            ("reviews-1.json", "commit_id", "review 5001"),
+            ("inline-comments-1.json", "commit_id", "inline comment 6001"),
+            (
+                "inline-comments-1.json",
+                "original_commit_id",
+                "inline comment 6001",
+            ),
+        ] {
+            let collect_with_sha = |sha: &str| {
+                merged_with(|name, _| {
+                    (name == file).then(|| {
+                        let file = File::open(fixture("merged").join(name))?;
+                        let mut page: Value = serde_json::from_reader(file)?;
+                        page[0][field] = Value::String(sha.into());
+                        Ok(serde_json::to_vec(&page)?)
+                    })
+                })
+            };
+            let error =
+                collect_with_sha("1234567").expect_err("an abbreviated revision must be rejected");
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("{source} {field} is not a full revision SHA")),
+                "{error}"
+            );
+            collect_with_sha(&"a".repeat(64))?;
+        }
         Ok(())
     }
 
