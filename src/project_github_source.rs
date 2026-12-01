@@ -1,6 +1,6 @@
 //! Read-only source observations from one GitHub PR. These are not verified records.
 
-use crate::{fail, Result};
+use crate::{fail, schema::exact_commit, Result};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -261,13 +261,6 @@ impl<'a> ApiUrl<'a> {
     }
 }
 
-fn is_full_sha(sha: &str) -> bool {
-    matches!(sha.len(), 40 | 64)
-        && sha
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
-
 impl Target {
     fn validate(&self) -> Result<()> {
         let valid_owner = |s: &str| {
@@ -306,11 +299,11 @@ impl Target {
         {
             return fail("GitHub pull response does not match the requested repository and number");
         }
-        if !is_full_sha(&pull.head.sha)
+        if !exact_commit(&pull.head.sha)
             || pull
                 .merge_commit_sha
                 .as_deref()
-                .is_some_and(|sha| !is_full_sha(sha))
+                .is_some_and(|sha| !exact_commit(sha))
         {
             return fail("GitHub pull response does not contain full revision SHAs");
         }
@@ -530,7 +523,7 @@ fn collect(
                 if item
                     .commit_id
                     .as_deref()
-                    .is_some_and(|sha| !is_full_sha(sha))
+                    .is_some_and(|sha| !exact_commit(sha))
                 {
                     return fail(format!(
                         "GitHub review {} commit_id is not a full revision SHA",
@@ -554,7 +547,7 @@ fn collect(
                     ("commit_id", &item.commit_id),
                     ("original_commit_id", &item.original_commit_id),
                 ] {
-                    if !is_full_sha(sha) {
+                    if !exact_commit(sha) {
                         return fail(format!(
                             "GitHub inline comment {} {field} is not a full revision SHA",
                             item.id
@@ -567,14 +560,16 @@ fn collect(
             })
         },
     )?;
+    let check_commit = selected_sha.to_ascii_lowercase();
     let check_runs = pages(
         &mut read,
         "check-runs",
-        &format!("{root}/commits/{selected_sha}/check-runs?filter=all"),
+        &format!("{root}/commits/{check_commit}/check-runs?filter=all"),
         |item: &CheckRun| item.id,
         |page: CheckPage| {
             for run in &page.check_runs {
-                if run.head_sha != selected_sha {
+                if !exact_commit(&run.head_sha) || !run.head_sha.eq_ignore_ascii_case(&selected_sha)
+                {
                     return fail(format!(
                         "GitHub check run {} head SHA does not match the selected commit",
                         run.id
@@ -590,12 +585,18 @@ fn collect(
     if pull.id != after.id || pull.base.repo.id != after.base.repo.id || api_root != after_root {
         return fail("GitHub pull identity changed during collection");
     }
-    if pull.head.sha != after.head.sha {
+    if !pull.head.sha.eq_ignore_ascii_case(&after.head.sha) {
         return fail("GitHub pull head changed during collection");
     }
-    if pull.merged != after.merged
-        || (pull.merged && pull.merge_commit_sha != after.merge_commit_sha)
-    {
+    let same_merge = match (
+        pull.merge_commit_sha.as_deref(),
+        after.merge_commit_sha.as_deref(),
+    ) {
+        (Some(before), Some(after)) => before.eq_ignore_ascii_case(after),
+        (None, None) => true,
+        _ => false,
+    };
+    if pull.merged != after.merged || (pull.merged && !same_merge) {
         return fail("GitHub pull merge revision changed during collection");
     }
 
@@ -829,6 +830,37 @@ mod tests {
     }
 
     #[test]
+    fn accepts_uppercase_review_commit_and_preserves_spelling() -> Result<()> {
+        let sha = "1234567890ABCDEF1234567890ABCDEF12345678";
+        let snapshot = merged_with(|name, _| {
+            (name == "reviews-1.json").then(|| {
+                let file = File::open(fixture("merged").join(name))?;
+                let mut page: Value = serde_json::from_reader(file)?;
+                page[0]["commit_id"] = Value::String(sha.into());
+                Ok(serde_json::to_vec(&page)?)
+            })
+        })?;
+        assert_eq!(snapshot.reviews[0].commit_id.as_deref(), Some(sha));
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_uppercase_check_head_and_preserves_spelling() -> Result<()> {
+        let sha = "ABCDEF1234567890ABCDEF1234567890ABCDEF12";
+        let snapshot = merged_with(|name, _| {
+            (name == "check-runs-1.json").then(|| {
+                let file = File::open(fixture("merged").join(name))?;
+                let mut page: Value = serde_json::from_reader(file)?;
+                page["check_runs"][0]["head_sha"] = Value::String(sha.into());
+                Ok(serde_json::to_vec(&page)?)
+            })
+        })?;
+        assert_eq!(snapshot.selected_sha, sha.to_ascii_lowercase());
+        assert_eq!(snapshot.check_runs[0].head_sha, sha);
+        Ok(())
+    }
+
+    #[test]
     fn pagination_stops_at_bound_and_rejects_truncation() -> Result<()> {
         let mut requests = Vec::new();
         let error = pages(
@@ -1050,5 +1082,30 @@ mod tests {
         assert!(error
             .to_string()
             .contains("pull head changed during collection"));
+    }
+
+    #[test]
+    fn accepts_case_only_changes_to_pull_revisions() -> Result<()> {
+        let head = "1234567890ABCDEF1234567890ABCDEF12345678";
+        let merge = "ABCDEF1234567890ABCDEF1234567890ABCDEF12";
+        let snapshot = merged_with(|name, endpoint| {
+            if name == "check-runs-1.json" {
+                assert!(endpoint.contains(&format!(
+                    "/commits/{}/check-runs?",
+                    merge.to_ascii_lowercase()
+                )));
+            }
+            (name == "pull-start.json").then(|| {
+                let file = File::open(fixture("merged").join(name))?;
+                let mut pull: Value = serde_json::from_reader(file)?;
+                pull["head"]["sha"] = Value::String(head.into());
+                pull["merge_commit_sha"] = Value::String(merge.into());
+                Ok(serde_json::to_vec(&pull)?)
+            })
+        })?;
+        assert_eq!(snapshot.head_sha, head);
+        assert_eq!(snapshot.selected_sha, merge);
+        assert_eq!(snapshot.merge_commit_sha.as_deref(), Some(merge));
+        Ok(())
     }
 }
