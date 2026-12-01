@@ -228,7 +228,7 @@ fn load_policy(trust: TrustSource<'_>, candidate: CandidateSource<'_>) -> Result
 }
 
 fn identifier(value: &str) -> bool {
-    !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 fn sha256_fingerprint(value: &str) -> bool {

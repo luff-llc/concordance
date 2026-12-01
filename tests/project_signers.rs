@@ -231,3 +231,33 @@ fn rejects_candidate_local_policy_and_malformed_trusted_policy() {
     .expect_err("malformed trusted policy");
     assert!(error.to_string().starts_with("malformed signer policy"));
 }
+
+#[test]
+fn rejects_invisible_and_non_ascii_policy_identifiers() {
+    let checkout = TempDir::new("invalid-identifiers");
+    let policy = checkout.0.join("policy.toml");
+    let active = fs::read_to_string(fixture_root().join("trusted/active.toml")).expect("policy");
+    for (original, invalid) in [
+        ("sample-delegator", "\u{200b}"),
+        ("sample/pilot", "sample/\u{202e}pilot"),
+        ("sample-signer", "s\u{0430}mple-signer"),
+    ] {
+        let modified = active.replacen(original, invalid, 1);
+        assert_ne!(modified, active);
+        fs::write(&policy, modified).expect("write policy");
+        let error = verify_fixture(
+            "authorized",
+            TrustSource::Local {
+                path: &policy,
+                revision: "test-invalid-identifiers",
+            },
+            None,
+        )
+        .expect_err(original);
+        assert_eq!(
+            error.to_string(),
+            "malformed signer policy: missing or invalid grant field",
+            "{original}"
+        );
+    }
+}

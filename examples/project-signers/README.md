@@ -23,6 +23,8 @@ authority for its own records. Report the candidate checkout and, for Git inputs
 its actual commit ID. Check that the scope from the signed bytes is the scope of the
 operation being admitted. The policy—not credit, signature validity alone, or a
 name asserted by the record—binds a key to a canonical principal and documents who
-delegated authority. A key marked revoked cannot act in any scope in that policy.
+delegated authority. Principal, delegator, project, repository, and local policy
+revision identifiers must use visible ASCII characters without whitespace.
+A key marked revoked cannot act in any scope in that policy.
 Verification does not authenticate the named delegator separately from the trusted
 policy.
