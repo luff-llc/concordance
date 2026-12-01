@@ -39,6 +39,7 @@ pub mod inventory;
 mod model;
 pub mod project_github_source;
 pub mod project_signers;
+pub mod proposal;
 mod report;
 pub mod rollout;
 mod rollout_catalog;
@@ -108,6 +109,16 @@ impl Catalog {
 
     /// Rollout planning can start before the first behavior is catalogued.
     fn load_collect_for(directory: &Path, allow_blank: bool) -> Result<(Self, ValidationReport)> {
+        Self::load_areas(directory, allow_blank, |_, _, text| {
+            Ok(serde_yaml::from_str(text)?)
+        })
+    }
+
+    fn load_areas(
+        directory: &Path,
+        allow_blank: bool,
+        mut read_area: impl FnMut(&Path, &Config, &str) -> Result<serde_yaml::Value>,
+    ) -> Result<(Self, ValidationReport)> {
         let mut report = ValidationReport::default();
         let directory = directory.to_path_buf();
         let config_path = directory.join("catalog.toml");
@@ -239,7 +250,7 @@ impl Catalog {
             );
             // Parsing failures affect this document only; other files still contribute issues.
             let values = (|| -> Result<serde_json::Value> {
-                let value: serde_yaml::Value = serde_yaml::from_str(&fs::read_to_string(&file)?)?;
+                let value = read_area(&file, &catalog.config, &fs::read_to_string(&file)?)?;
                 Ok(serde_json::to_value(value)?)
             })();
             let reference = file.display().to_string();

@@ -1,23 +1,34 @@
 - id: document.open
   title: Read a document
   summary: Open a document to read its contents.
-  surfaces: [reader]
+  surfaces:
+  - reader
   interactions:
-    - trigger: Select Read document
-      result: The document text appears.
-  states: [closed, open]
+  - trigger: Select Read document
+    result: The document text appears.
+  states:
+  - closed
+  - open
   settings: []
-  data: {reads: [document], writes: []}
-  copy: [Read document]
-  accessibility: {label: Read document, identifier: "", notes: []}
+  data:
+    reads:
+    - document
+    writes: []
+  copy:
+  - Read document
+  accessibility:
+    label: Read document
+    identifier: ''
+    notes: []
   design: []
   depends_on: []
   impact: high
   platforms:
     web:
       status: implemented
-      source: [index.html]
+      source:
+      - index.html
   acceptance:
-    - given: A closed document
-      when: A reader opens it
-      then: Its text becomes visible.
+  - given: A closed document
+    when: A reader opens it
+    then: Its text becomes visible.
