@@ -444,14 +444,20 @@ fn check_evidence(at: &str, evidence: &[Evidence], problems: &mut Problems) {
     }
 }
 
-/// `scheme:rest` with an RFC 3986 scheme and something after it.
+/// `scheme:rest` with an RFC 3986 scheme and something after it; `http` and `https`
+/// also need a host.
 fn has_scheme(url: &str) -> bool {
     url.split_once(':').is_some_and(|(scheme, rest)| {
+        let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
         scheme.starts_with(|c: char| c.is_ascii_alphabetic())
             && scheme
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
             && !rest.is_empty()
+            && (!web
+                || rest
+                    .strip_prefix("//")
+                    .is_some_and(|r| !r.is_empty() && !r.starts_with('/')))
     })
 }
 
@@ -1025,7 +1031,14 @@ mod tests {
         ] {
             assert!(has_scheme(valid), "{valid}");
         }
-        for invalid in ["://example.org", "example.org/a", "1http://x", "https:"] {
+        for invalid in [
+            "://example.org",
+            "example.org/a",
+            "1http://x",
+            "https:",
+            "https:/example.org",
+            "https:///a",
+        ] {
             assert!(!has_scheme(invalid), "{invalid}");
         }
     }
