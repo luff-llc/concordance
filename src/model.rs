@@ -210,6 +210,8 @@ pub struct Entry {
     pub summary: String,
     pub surfaces: Vec<String>,
     pub interactions: Vec<Interaction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<crate::controls::Control>,
     pub states: Vec<String>,
     pub settings: Vec<String>,
     pub data: Data,

@@ -7,6 +7,10 @@ Optional UI contracts add shared design tokens and screen anatomy. Each platform
 uses native components; capture comparison checks visual structure and token use.
 See [the UI workflow](docs/ui.md).
 
+A catalog entry can also expose an executable control. `concordance controls`
+exports its form fields and CLI or MCP bindings. With `--serve`, a person can
+fill in the form and run the tool in a local browser. See [Interactive controls](docs/controls.md).
+
 A concordance is the index of every word in a book; the word also means agreement.
 This tool is both: a catalog of every feature and interaction in an app, and a check that
 each platform's native implementation agrees with it.

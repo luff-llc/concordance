@@ -1,0 +1,22 @@
+- id: text.count
+  title: Count text
+  summary: Count words or characters in a passage.
+  surfaces: [workbench]
+  interactions: [{trigger: Submit a passage, result: Show the count}]
+  control:
+    inputs:
+      - {name: text, label: Passage, type: string}
+      - {name: unit, label: Count by, type: string, choices: [words, characters]}
+    argv: [--, {input: text}, {input: unit}]
+    tool: count_text
+  states: [ready, running, completed, failed]
+  settings: []
+  data: {reads: [passage], writes: []}
+  copy: []
+  accessibility: {label: Count text, identifier: text.count, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented, source: [counter.py]}}
+  acceptance:
+    - {given: A two-word passage, when: Count by words, then: Show 2}

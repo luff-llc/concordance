@@ -29,6 +29,22 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Export interactive controls as JSON or serve their local browser UI.
+    Controls {
+        dir: PathBuf,
+        /// Serve controls on an ephemeral loopback port (requires Python 3.9+).
+        #[arg(long)]
+        serve: bool,
+        /// Executable to receive declared CLI argument vectors.
+        #[arg(long, requires = "serve")]
+        cli: Option<String>,
+        /// Executable for a local stdio MCP server (requires the Python mcp v1 SDK).
+        #[arg(long, requires = "serve")]
+        mcp: Option<String>,
+        /// Fixed startup argument for the MCP server (repeatable).
+        #[arg(long, requires = "mcp", allow_hyphen_values = true)]
+        mcp_arg: Vec<String>,
+    },
     /// Generate the configured baseline-to-target parity report.
     Report {
         dir: PathBuf,
@@ -785,6 +801,20 @@ fn run(cli: Cli) -> Result<()> {
                 shell_word(&out.display().to_string())
             );
             write_or_check(&out, &content, check, "track", &regenerate)?;
+        }
+        Command::Controls {
+            dir,
+            serve,
+            cli,
+            mcp,
+            mcp_arg,
+        } => {
+            let manifest = concordance::controls::manifest(&Catalog::load(dir)?);
+            if serve {
+                serve_controls(&manifest, cli, mcp, mcp_arg)?;
+            } else {
+                println!("{}", serde_json::to_string_pretty(&manifest)?);
+            }
         }
         Command::Log(args) => concordance::log::run(args)?,
         Command::Suite {
@@ -1674,4 +1704,38 @@ fn main() {
         eprintln!("error: {error}");
         std::process::exit(1);
     }
+}
+
+fn serve_controls(
+    manifest: &serde_json::Value,
+    cli: Option<String>,
+    mcp: Option<String>,
+    mcp_args: Vec<String>,
+) -> Result<()> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    if cli.is_none() && mcp.is_none() {
+        return Err("--serve needs --cli or --mcp".into());
+    }
+    let config = serde_json::to_vec(&serde_json::json!({
+        "manifest": manifest, "cli": cli, "mcp": mcp, "mcp_args": mcp_args,
+        "html": include_str!("controls/page.html"), "script": include_str!("controls/page.js")
+    }))?;
+    let mut host = Command::new("python3")
+        .args(["-c", include_str!("controls/host.py")])
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("starting Python control host: {e}"))?;
+    let sent = host
+        .stdin
+        .take()
+        .ok_or("missing control host stdin")?
+        .write_all(&config);
+    let status = host.wait()?;
+    sent?;
+    if !status.success() {
+        return Err(format!("control host exited with {status}").into());
+    }
+    Ok(())
 }

@@ -553,6 +553,9 @@ pub(crate) fn check_platform(
 }
 
 pub(crate) fn check_entry(entry: &Entry, report: &mut ValidationReport) {
+    if let Some(control) = &entry.control {
+        control.validate(&entry.id, report);
+    }
     for (platform, record) in &entry.platforms {
         check_platform(&entry.id, platform, record, report);
         if !record.declared.is_empty() {

@@ -48,6 +48,34 @@
         }
       }
     },
+    "control": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [{"required": ["argv"]}, {"required": ["tool"]}],
+      "properties": {
+        "argv": {
+          "type": "array",
+          "items": {"anyOf": [
+            {"type": "string"},
+            {"type": "object", "required": ["input"], "additionalProperties": false,
+             "properties": {"input": {"$ref": "#/$defs/text"}}}
+          ]}
+        },
+        "tool": {"$ref": "#/$defs/text"},
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["name", "label", "type"], "additionalProperties": false,
+            "properties": {
+              "name": {"$ref": "#/$defs/text"},
+              "label": {"$ref": "#/$defs/text"},
+              "type": {"enum": ["string", "integer", "boolean"]},
+              "choices": {"$ref": "#/$defs/nonemptyTexts"}
+            }
+          }
+        }
+      }
+    },
     "acceptance": {
       "type": "object",
       "additionalProperties": false,
@@ -215,6 +243,7 @@
         "surfaces": {
           "$ref": "#/$defs/nonemptyTexts"
         },
+        "control": {"$ref": "#/$defs/control"},
         "interactions": {
           "type": "array",
           "minItems": 1,
