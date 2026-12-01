@@ -6,8 +6,10 @@ verifies an OpenSSH detached signature over the exact bytes of `record.toml` in 
 and action from those signed bytes. It prints the verified principal, key fingerprint,
 named delegator, scope and trust revision. It requires `ssh-keygen` with SSHSIG support.
 
-The example is a fixture harness: it maps the bundled scenarios to synthetic policies
-in `trusted/`. The `unknown`, `revoked`, `aliased` and `out-of-scope` scenarios each exit
+Run the fixture harness from the root of a trusted checkout. It resolves the candidate
+directory from the argument and selects the synthetic policy from that checkout's
+`examples/project-signers/trusted/`, not from the candidate directory.
+The `unknown`, `revoked`, `aliased` and `out-of-scope` scenarios each exit
 with status 1. To regenerate the synthetic material, run
 `sh examples/project-signers/regenerate.sh` from the repository root. The script generates
 test-only keys in a temporary directory and removes them when it exits; only public

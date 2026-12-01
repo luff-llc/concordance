@@ -10,10 +10,12 @@ fn run() -> Result<()> {
         .filter(|_| args.next().is_none())
         .ok_or("usage: project_signer <fixture-directory>")?;
     let candidate = PathBuf::from(candidate).canonicalize()?;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("examples/project-signers")
-        .canonicalize()?;
-    let (policy, revision) = match candidate.strip_prefix(&root).ok().and_then(Path::to_str) {
+    let trusted_root = Path::new("examples/project-signers").canonicalize()?;
+    let (policy, revision) = match candidate
+        .strip_prefix(&trusted_root)
+        .ok()
+        .and_then(Path::to_str)
+    {
         Some("authorized" | "unknown" | "out-of-scope") => ("active.toml", "test-active-v1"),
         Some("revoked") => ("revoked.toml", "test-revoked-v1"),
         Some("aliased") => ("aliased.toml", "test-aliased-v1"),
@@ -24,7 +26,7 @@ fn run() -> Result<()> {
     let scope: Scope = toml::from_str(std::str::from_utf8(&record)?)?;
     let verified = verify(
         TrustSource::Local {
-            path: &root.join("trusted").join(policy),
+            path: &trusted_root.join("trusted").join(policy),
             revision,
         },
         CandidateSource {
