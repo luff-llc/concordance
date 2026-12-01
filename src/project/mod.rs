@@ -1,5 +1,6 @@
 //! Project-file operations shared by the CLI and offline consumers.
 mod archive;
+mod authoring;
 mod bundle;
 mod forge_store;
 mod publication;
@@ -21,6 +22,8 @@ pub struct ProjectArgs {
 
 #[derive(Subcommand)]
 enum ProjectCommand {
+    /// Compose a revision-bound claim with named units and explicit attribution.
+    Claim(authoring::ClaimArgs),
     /// Export one revision from an offline directory of claims and checks.
     Bundle {
         records: PathBuf,
@@ -95,6 +98,7 @@ fn load(path: &Path) -> Result<RecordSet> {
 
 pub fn run(args: ProjectArgs) -> Result<()> {
     match args.action {
+        ProjectCommand::Claim(args) => authoring::claim(args),
         ProjectCommand::Bundle { records, repository, revision, url, exchange } => {
             let source = bundle::Source::new(&repository, &revision, url)?;
             let mut bundle = bundle::Bundle::new(source);

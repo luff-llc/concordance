@@ -2,6 +2,8 @@
 
 A project keeps immutable YAML files in `claims/` and `checks/`. Start from the [record contract](project-record.md). `concordance project put DIRECTORY RECORD.yaml` validates a file, checks its references and appends it. Import the claim before its checks. The same bytes may be submitted again. A correction gets a new ID and names the old one in `supersedes`.
 
+Use `concordance project claim ID --repository REPO --revision FULL_SHA --at YYYY-MM-DD --statement TEXT --unit ID=TEXT --principal OWNER --author ACTOR --kind agent --harness HARNESS --model MODEL --source-system SYSTEM --source-account ACCOUNT` to compose a claim on stdout. Multiple `--unit` and `--source` flags are supported. `put` and `publish` are separate explicit actions.
+
 ## Read it through another interface
 
 ```sh
