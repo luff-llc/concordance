@@ -295,7 +295,9 @@ impl Record {
 
 /// Parse and validate one record: the bundled schema, then the rules it cannot express.
 pub fn parse(text: &str) -> Result<Record, Problems> {
-    let value: Value = serde_yaml::from_str(text).map_err(|e| vec![format!("YAML: {e}")])?;
+    let yaml: serde_yaml::Value =
+        serde_yaml::from_str(text).map_err(|e| vec![format!("YAML: {e}")])?;
+    let value = serde_json::to_value(yaml).map_err(|e| vec![format!("YAML: {e}")])?;
     let kind = match value.get("record").and_then(Value::as_str) {
         Some(kind @ ("claim" | "check")) => kind,
         _ => return Err(vec!["$.record: must be \"claim\" or \"check\"".into()]),
@@ -940,6 +942,16 @@ mod tests {
         let mut blank = check(CHECK);
         blank.attribution.author.id = " ".into();
         assert!(!assess(&claim(CLAIM), &blank).expect("assess").independent);
+    }
+
+    #[test]
+    fn duplicate_keys_are_rejected() {
+        let twice = edit(
+            CLAIM,
+            "commit: ",
+            &format!("commit: {}\ncommit: ", "0".repeat(40)),
+        );
+        assert!(problems(&twice).contains("duplicate entry"));
     }
 
     #[test]
