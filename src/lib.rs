@@ -40,6 +40,9 @@ mod model;
 pub mod project_github_source;
 pub mod project_signers;
 mod report;
+pub mod rollout;
+mod rollout_catalog;
+pub mod rollout_evidence;
 mod validation;
 pub use drift::*;
 pub use evidence::{split_anchor, Anchor};
@@ -90,10 +93,23 @@ impl Catalog {
         Ok(catalog)
     }
 
+    /// Read catalog metadata for inventory or rollout before the baseline has entries.
+    /// Normal validation still requires populated area files.
+    pub fn load_for_inventory(directory: impl AsRef<Path>) -> Result<Self> {
+        let (catalog, report) = Self::load_collect_for(directory.as_ref(), true)?;
+        report.into_result()?;
+        Ok(catalog)
+    }
+
     /// Load recoverable entries and collect independent structural problems.
     pub fn load_collect(directory: impl AsRef<Path>) -> Result<(Self, ValidationReport)> {
+        Self::load_collect_for(directory.as_ref(), false)
+    }
+
+    /// Rollout planning can start before the first behavior is catalogued.
+    fn load_collect_for(directory: &Path, allow_blank: bool) -> Result<(Self, ValidationReport)> {
         let mut report = ValidationReport::default();
-        let directory = directory.as_ref().to_path_buf();
+        let directory = directory.to_path_buf();
         let config_path = directory.join("catalog.toml");
         let config: Config = toml::from_str(
             &fs::read_to_string(&config_path)
@@ -175,7 +191,7 @@ impl Catalog {
         });
         files.sort();
         // A fresh `init` catalog has an empty `catalog/` directory and is valid.
-        if files.is_empty() && !nested {
+        if files.is_empty() && !nested && !allow_blank {
             report.error(
                 "schema",
                 "",
@@ -192,6 +208,7 @@ impl Catalog {
             directory,
             tracker: Tracker::default(),
         };
+        let mut empty_areas = Vec::new();
         for file in files {
             let area = file
                 .file_stem()
@@ -238,7 +255,11 @@ impl Catalog {
                 continue;
             };
             if values.is_empty() {
-                report.error("schema", "", "", &reference, "too few items");
+                if allow_blank {
+                    empty_areas.push(reference.clone());
+                } else {
+                    report.error("schema", "", "", &reference, "too few items");
+                }
             }
             let order = inheritance_order(&catalog.config);
             for (index, value) in values.iter().enumerate() {
@@ -304,6 +325,11 @@ impl Catalog {
                 }
                 catalog.areas.insert(entry.id.clone(), area.clone());
                 catalog.entries.insert(entry.id.clone(), entry);
+            }
+        }
+        if !catalog.entries.is_empty() {
+            for reference in empty_areas {
+                report.error("schema", "", "", &reference, "too few items");
             }
         }
         for entry in catalog.entries.values() {
