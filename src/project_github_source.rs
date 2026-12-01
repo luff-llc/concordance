@@ -307,6 +307,9 @@ impl Target {
         {
             return fail("GitHub pull response does not match the requested repository and number");
         }
+        if pull.merged && pull.merge_commit_sha.is_none() {
+            return fail("merged GitHub pull has no merge commit SHA");
+        }
         if !exact_commit(&pull.head.sha)
             || pull
                 .merge_commit_sha
@@ -1443,6 +1446,42 @@ mod tests {
         assert!(error
             .to_string()
             .contains("pull head changed during collection"));
+    }
+
+    #[test]
+    fn rejects_missing_merge_sha_in_either_read_even_when_selecting_head() -> Result<()> {
+        let directory = fixture("merged");
+        for invalid_page in ["pull-start.json", "pull-end.json"] {
+            for omit_field in [false, true] {
+                let mut target: Target =
+                    serde_json::from_reader(File::open(directory.join("snapshot.json"))?)?;
+                target.revision = Revision::Head;
+                let error = collect(target, |name, _| {
+                    let path = directory.join(name);
+                    if !matches!(name, "pull-start.json" | "pull-end.json") {
+                        return Ok(fs::read(path)?);
+                    }
+                    let mut pull: Value = serde_json::from_reader(File::open(path)?)?;
+                    pull["head"]["sha"] = pull["merge_commit_sha"].clone();
+                    if name == invalid_page {
+                        if omit_field {
+                            pull.as_object_mut()
+                                .expect("pull response is an object")
+                                .remove("merge_commit_sha");
+                        } else {
+                            pull["merge_commit_sha"] = Value::Null;
+                        }
+                    }
+                    Ok(serde_json::to_vec(&pull)?)
+                })
+                .expect_err("each merged PR response must identify a merge commit");
+                assert_eq!(
+                    error.to_string(),
+                    "merged GitHub pull has no merge commit SHA"
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

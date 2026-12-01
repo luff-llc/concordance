@@ -12,6 +12,8 @@ commit for a merged PR and the head otherwise. `head` always selects the PR head
 selected SHA (including reruns) and rejects a run with a missing or different
 head SHA. It reads the PR before and after collecting the pages to detect a
 changed head, a change in merge status, or a changed merge SHA for a merged PR.
+Each response for a merged PR must include a full merge SHA, even when selecting
+the head revision.
 An unmerged PR's test-merge SHA is never selected and does not have to stay
 stable. This is not an atomic view of comment edits or check status updates.
 
