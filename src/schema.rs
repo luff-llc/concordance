@@ -53,6 +53,11 @@ pub fn record_space(c: char) -> bool {
     c.is_whitespace() || c == '\u{FEFF}'
 }
 
+/// `same_identity` for project records, trimming the record whitespace set.
+pub fn same_record_identity(a: &str, b: &str) -> bool {
+    same_identity(a.trim_matches(record_space), b.trim_matches(record_space))
+}
+
 pub fn same_identity(a: &str, b: &str) -> bool {
     let fold = |s: &str| s.trim().to_lowercase().to_uppercase().to_lowercase();
     fold(a) == fold(b)

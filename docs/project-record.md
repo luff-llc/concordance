@@ -39,7 +39,8 @@ skipped). The root itself must be a directory, and a `claims` or `checks` link m
 Every other entry except dotfiles (any name whose first byte is `.`) must be a `.yaml` record. Each
 listed entry must be named `<id>.yaml` and hold its directory's kind; the file a link
 resolves to must too, wherever it lives, including through a linked `claims` or `checks`
-directory.
+directory. Names are checked as the directory lists them, so on a case-insensitive
+filesystem a path typed in another case gives the same result.
 
 Both kinds carry `record` (`claim` or `check`), `version: 1`, `repository` (where the
 commit lives) and `commit`: a full lowercase 40-character SHA-1 or 64-character SHA-256.
@@ -138,8 +139,8 @@ Outcomes are derived bottom-up, and each stored outcome must equal its derivatio
   way; a unit the check does not mention counts as `not-run`.
 
 A check is **independent** when its author's `id` differs from the claim author's,
-ignoring case and surrounding space, and neither is `unknown`: the rule catalog
-verifications use for `by` and `implemented_by`. A check **verifies** its claim when it is
+ignoring case and surrounding record whitespace, and neither is `unknown`: the rule
+catalog verifications use for `by` and `implemented_by`. A check **verifies** its claim when it is
 independent and its outcome is `passed`. `assess` validates both records again first, so
 an edited value whose stored outcome no longer matches its steps is rejected. Like catalog `verified`, neither is ever stored.
 

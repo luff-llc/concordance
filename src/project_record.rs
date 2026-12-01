@@ -7,6 +7,7 @@ use crate::schema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -355,25 +356,40 @@ fn non_string_key(value: &serde_yaml::Value) -> Option<serde_yaml::Value> {
 /// Read one record file. Inside a `claims/` or `checks/` directory the file must be
 /// `<id>.yaml` and hold that kind of record.
 pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
-    let path = path.as_ref();
+    load_entry(path.as_ref(), false)
+}
+
+/// `load`, where `listed` says the path's file name is already spelled as its directory
+/// lists it.
+fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
     let bytes = fs::read(path).map_err(|e| vec![e.to_string()])?;
     let text = String::from_utf8(bytes).map_err(|_| vec!["not UTF-8".to_string()])?;
     let record = parse(text.strip_prefix('\u{feff}').unwrap_or(&text))?;
-    let full = fs::canonicalize(path).map_err(|e| vec![e.to_string()])?;
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let listed = fs::canonicalize(parent)
-        .map_err(|e| vec![e.to_string()])?
-        .join(path.file_name().unwrap_or_default());
-    // Only a link has a listed name of its own; otherwise the canonical name is the file's
-    // real spelling, even where the filesystem ignores case.
-    let linked = fs::symlink_metadata(&listed).is_ok_and(|m| m.file_type().is_symlink());
+    let directory = fs::canonicalize(parent).map_err(|e| vec![e.to_string()])?;
+    let given = path.file_name().unwrap_or_default();
+    // Names are checked as the directory lists them, not as the caller spelled them where
+    // the filesystem ignores case.
+    let name = if listed {
+        given.to_owned()
+    } else {
+        entry_name(&directory, given)
+    };
+    let entry = directory.join(&name);
+    let linked = fs::symlink_metadata(&entry).is_ok_and(|m| m.file_type().is_symlink());
+    let full = if linked {
+        fs::canonicalize(path).map_err(|e| vec![e.to_string()])?
+    } else {
+        entry.clone()
+    };
     // The path as given keeps a linked `claims` or `checks` directory's kind.
+    let given_path = path.with_file_name(&name);
     let locations: Vec<&Path> = [
-        Some(path),
-        linked.then_some(listed.as_path()),
+        Some(given_path.as_path()),
+        linked.then_some(entry.as_path()),
         Some(full.as_path()),
     ]
     .into_iter()
@@ -393,6 +409,43 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
         return Err(problems);
     }
     Ok(record)
+}
+
+/// The name `directory` lists for the entry spelled `given`.
+fn entry_name(directory: &Path, given: &OsStr) -> OsString {
+    let Ok(target) = fs::symlink_metadata(directory.join(given)) else {
+        return given.to_owned();
+    };
+    let names: Vec<OsString> = match fs::read_dir(directory) {
+        Ok(entries) => entries.flatten().map(|e| e.file_name()).collect(),
+        Err(_) => return given.to_owned(),
+    };
+    pick_entry(names, given, |name| {
+        fs::symlink_metadata(directory.join(name)).is_ok_and(|m| same_file(&m, &target))
+    })
+}
+
+/// `given` when listed as is; otherwise the one listed name that is the same file.
+fn pick_entry(names: Vec<OsString>, given: &OsStr, same: impl Fn(&OsStr) -> bool) -> OsString {
+    if names.iter().any(|n| n == given) {
+        return given.to_owned();
+    }
+    let mut matches = names.into_iter().filter(|n| same(n));
+    match (matches.next(), matches.next()) {
+        (Some(name), None) => name,
+        _ => given.to_owned(),
+    }
+}
+
+#[cfg(unix)]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
+    false
 }
 
 /// The record kind a `claims/` or `checks/` parent directory holds.
@@ -470,7 +523,7 @@ fn check_attribution(at: &str, a: &Attribution, problems: &mut Problems) {
     }
     if a.delegator
         .as_deref()
-        .is_some_and(|d| schema::same_identity(d, &a.author.id))
+        .is_some_and(|d| schema::same_record_identity(d, &a.author.id))
     {
         problems.push(format!(
             "{at}.delegator: names the author; omit it when nobody else handed the work over"
@@ -893,9 +946,9 @@ pub fn assess(claim: &Claim, check: &Check) -> Result<Assessment, Problems> {
     let (checker, author) = (&check.attribution.author.id, &claim.attribution.author.id);
     let independent = !schema::blank_text(checker)
         && !schema::blank_text(author)
-        && !schema::same_identity(checker, author)
-        && !schema::same_identity(checker, UNKNOWN)
-        && !schema::same_identity(author, UNKNOWN);
+        && !schema::same_record_identity(checker, author)
+        && !schema::same_record_identity(checker, UNKNOWN)
+        && !schema::same_record_identity(author, UNKNOWN);
     Ok(Assessment {
         verifies: independent && outcome == Outcome::Passed,
         units,
@@ -958,7 +1011,7 @@ impl RecordSet {
                     problems.push(format!("{}: not a <id>.yaml record", file.display()));
                     continue;
                 }
-                match load(&file) {
+                match load_entry(&file, true) {
                     Ok(record) => {
                         let id = record.id().to_owned();
                         if !directory.starts_with(record.kind()) {
@@ -1114,6 +1167,43 @@ mod tests {
                 .expect("assess")
                 .independent
         );
+        for padded in ["\u{FEFF}implementer-agent", "unknown\u{FEFF}"] {
+            let mut padded_check = check(&all);
+            padded_check.attribution.author.id = padded.into();
+            let assessment = assess(&claim(CLAIM), &padded_check).expect("assess");
+            assert!(!assessment.independent, "{padded:?}");
+        }
+    }
+
+    #[test]
+    fn names_are_checked_as_the_directory_lists_them() {
+        let names = || vec![OsString::from("a.yaml"), OsString::from("sample.yaml")];
+        let ignore_case = |n: &OsStr| n.eq_ignore_ascii_case("SAMPLE.yaml");
+        assert_eq!(
+            pick_entry(names(), OsStr::new("SAMPLE.yaml"), ignore_case),
+            "sample.yaml"
+        );
+        assert_eq!(
+            pick_entry(names(), OsStr::new("a.yaml"), |_| true),
+            "a.yaml"
+        );
+        assert_eq!(
+            pick_entry(names(), OsStr::new("b.yaml"), |_| true),
+            "b.yaml"
+        );
+        let root = std::env::temp_dir().join(format!("concordance-entry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("claims")).expect("mkdir");
+        fs::write(root.join("claims/widget.release-checks-pass.yaml"), CLAIM).expect("write");
+        assert!(load(root.join("claims/./widget.release-checks-pass.yaml")).is_ok());
+        assert_eq!(
+            entry_name(
+                &root.join("claims"),
+                OsStr::new("widget.release-checks-pass.yaml")
+            ),
+            "widget.release-checks-pass.yaml"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1499,8 +1589,9 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
+            // Filesystems that only store UTF-8 names (APFS) refuse this name.
             let hidden = std::ffi::OsStr::from_bytes(b".hidden-\xff");
-            fs::write(root.join("claims").join(hidden), "").expect("write");
+            let _ = fs::write(root.join("claims").join(hidden), "");
         }
         assert!(RecordSet::load(&root).is_ok());
         fs::write(root.join("claims/widget.release-checks-pass.yml"), CLAIM).expect("write");
