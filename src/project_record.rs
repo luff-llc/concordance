@@ -401,8 +401,8 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
     load_entry(path.as_ref(), false)
 }
 
-/// `load`, where `listed` says the path's file name is already spelled as its directory
-/// lists it.
+/// `load`, where `listed` says a record set found the path: its file name is spelled as
+/// its directory lists it, and its `claims` or `checks` names the kind.
 fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
     let bytes = fs::read(path).map_err(|e| vec![e.to_string()])?;
     let text = String::from_utf8(bytes).map_err(|_| vec!["not UTF-8".to_string()])?;
@@ -435,8 +435,10 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
     } else {
         entry.clone()
     };
-    // The path as given keeps a linked `claims` or `checks` directory's kind.
+    // The path as given keeps a linked `claims` or `checks` directory's kind, and a record
+    // set's own `claims` or `checks` keeps its kind however the directory is listed.
     let given_path = match path.parent() {
+        _ if listed => path.to_owned(),
         Some(p) if !p.as_os_str().is_empty() => listed_dir(p).join(&name),
         _ => PathBuf::from(&name),
     };
@@ -1829,6 +1831,22 @@ mod tests {
         if root.join("CLAIMS").exists() {
             assert!(load(root.join("CLAIMS/wrong.yaml")).is_err());
             assert!(load(root.join("plain/claims/wrong.yaml")).is_ok());
+            // A record set opens `claims` whatever case lists it, so it checks link targets.
+            let id = "widget.release-checks-pass";
+            fs::remove_file(root.join("plain/Claims/wrong.yaml")).expect("rm");
+            fs::write(root.join("plain/alternate.txt"), CLAIM).expect("write");
+            std::os::unix::fs::symlink(
+                root.join("plain/alternate.txt"),
+                root.join(format!("plain/Claims/{id}.yaml")),
+            )
+            .expect("link");
+            let text = RecordSet::load(root.join("plain"))
+                .expect_err("misnamed target")
+                .join("\n");
+            assert!(
+                text.contains(&format!("file must be named {id}.yaml")),
+                "{text}"
+            );
         }
         fs::remove_dir_all(&root).expect("cleanup");
     }
