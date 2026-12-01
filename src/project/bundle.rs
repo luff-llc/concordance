@@ -96,12 +96,16 @@ impl Bundle {
 
     pub(super) fn exchange(&mut self, path: Option<&Path>) -> Result<()> {
         let Some(path) = path else { return Ok(()) };
+        self.exchange_value(serde_json::from_reader(fs::File::open(path)?)?)
+    }
+
+    pub(super) fn exchange_value(&mut self, value: Value) -> Result<()> {
         #[derive(Deserialize)]
         struct Exchange {
             format: String, source: Source, requests: Vec<Value>, decisions: Vec<Value>,
             #[serde(default)] warnings: Vec<String>,
         }
-        let exchange: Exchange = serde_json::from_reader(fs::File::open(path)?)?;
+        let exchange: Exchange = serde_json::from_value(value)?;
         if exchange.format != FORMAT || !self.source.matches(&exchange.source.repository, &exchange.source.revision) {
             return Err("exchange belongs to another repository, revision or format".into());
         }

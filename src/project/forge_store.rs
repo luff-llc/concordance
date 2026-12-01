@@ -29,7 +29,7 @@ fn api(method: &str, path: &str, body: Option<&Value>, raw: bool) -> Result<Opti
     Err(format!("{method} {path}: {}", error.trim()).into())
 }
 
-fn checked_slug(value: &str) -> Result<&str> {
+pub(super) fn checked_slug(value: &str) -> Result<&str> {
     let value = value.strip_prefix("https://github.com/").unwrap_or(value);
     let parts: Vec<_> = value.split('/').collect();
     if parts.len() != 2 || parts.iter().any(|p| p.is_empty() || *p == "." || *p == ".."
@@ -96,9 +96,24 @@ fn existing(repo: &str, pin: &str, revision: &str, id: &str) -> Result<Option<Re
         .map(|bytes| parse(&bytes)).transpose()
 }
 
-pub(super) fn publish(file: &Path, repo: &str, branch: &str) -> Result<Value> {
+/// Reconcile a terminal Galley return against the selected evidence branch without publishing.
+pub(super) fn confirmed_check(check: &project_record::Check, repo: &str, branch: &str) -> Result<Value> {
     let repo = checked_slug(repo)?;
-    let record = parse(&fs::read(file)?)?;
+    let pin = head(repo, branch)?;
+    match existing(repo, &pin, &check.commit, &check.id)? {
+        Some(Record::Check(old)) if &old == check => Ok(json!({"state":"already-published","repository":repo,
+            "revision":check.commit,"record":check.id,"branch":branch,"storageRevision":pin,
+            "path":record_path(&check.commit,&check.id)})),
+        _ => Err("Galley returned this digest but the selected evidence branch lacks the identical check".into()),
+    }
+}
+
+pub(super) fn publish(file: &Path, repo: &str, branch: &str) -> Result<Value> {
+    publish_record(parse(&fs::read(file)?)?, repo, branch)
+}
+
+pub(super) fn publish_record(record: Record, repo: &str, branch: &str) -> Result<Value> {
+    let repo = checked_slug(repo)?;
     let (subject, revision) = coordinates(&record);
     if !checked_slug(subject)?.eq_ignore_ascii_case(repo) { return Err("record targets another repo".into()); }
     let pin = head(repo, branch)?;
