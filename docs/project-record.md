@@ -34,7 +34,9 @@ immutable: a record is never edited after it is published. A correction is a new
 whose `supersedes` names the one it corrects. `RecordSet::load` rejects a file whose name
 is not its ID, a record in the other kind's directory, a duplicate ID, a check whose claim
 is absent, a `supersedes` that names no record of the same kind or forms a loop, and a
-`claims` or `checks` that is not a directory.
+`claims` or `checks` that is not a directory. The root itself must be a directory. Each
+listed entry must be named `<id>.yaml` and hold its directory's kind; the file a link
+resolves to must too.
 
 Both kinds carry `record` (`claim` or `check`), `version: 1`, `repository` (where the
 commit lives) and `commit`: a full lowercase 40-character SHA-1 or 64-character SHA-256.
@@ -153,7 +155,9 @@ attribution:
     account: checker-bot          # the account it was published under, or "unknown"
 ```
 
-No identity field may be blank; write `unknown` instead. A delegator that names the
+No identity field may be blank; write `unknown` instead. Every text field (statements,
+reasons, evidence references, capture and journey references) needs a non-whitespace
+character. A delegator that names the
 author is rejected; omit it when nobody else handed the work
 over. Human authors may omit `harness` and `model`.
 
