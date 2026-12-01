@@ -33,7 +33,8 @@ each starting with a letter or digit. IDs are unique across both directories and
 immutable: a record is never edited after it is published. A correction is a new record
 whose `supersedes` names the one it corrects. `RecordSet::load` rejects a file whose name
 is not its ID, a record in the other kind's directory, a duplicate ID, a check whose claim
-is absent, and a `supersedes` that names no record of the same kind.
+is absent, a `supersedes` that names no record of the same kind or forms a loop, and a
+`claims` or `checks` that is not a directory.
 
 Both kinds carry `record` (`claim` or `check`), `version: 1`, `repository` (where the
 commit lives) and `commit`: a full lowercase 40-character SHA-1 or 64-character SHA-256.
@@ -133,7 +134,8 @@ Outcomes are derived bottom-up, and each stored outcome must equal its derivatio
 A check is **independent** when its author's `id` differs from the claim author's,
 ignoring case and surrounding space, and neither is `unknown`: the rule catalog
 verifications use for `by` and `implemented_by`. A check **verifies** its claim when it is
-independent and its outcome is `passed`. Like catalog `verified`, neither is ever stored.
+independent and its outcome is `passed`. `assess` validates both records again first, so
+an edited value whose stored outcome no longer matches its steps is rejected. Like catalog `verified`, neither is ever stored.
 
 ## Attribution
 
