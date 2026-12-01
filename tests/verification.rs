@@ -138,7 +138,21 @@ fn verifier_equal_to_author_exits_non_zero() {
     let out = f.cli("validate", &[]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("verifier must differ from implemented_by"));
+    // Equal under Unicode case folding (ß is SS), so not independent.
+    let f = Fixture::new("same-author-folded");
+    f.mutate_line(
+        "      implemented_by: sol",
+        Some("      implemented_by: CHECK-SS"),
+    );
+    f.mutate_line("        by: agy", Some("        by: check-ß"));
+    let out = f.cli("validate", &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("verifier must differ from implemented_by"));
+    assert_ne!(f.gate().status.code(), Some(0), "gate");
+    assert!(!f.track("json").0.status.success(), "track");
     assert!(concordance::schema::same_identity("Élodie", " élodie "));
+    assert!(concordance::schema::same_identity("CHECK-SS", "check-ß"));
+    assert!(concordance::schema::same_identity("Groß", "GROẞ"));
     assert!(!concordance::schema::same_identity("sol", "agy"));
 }
 
@@ -148,7 +162,7 @@ fn verifier_equal_to_author_exits_non_zero() {
 fn one_line_mutations_of_a_valid_record_exit_non_zero() {
     let commit = format!("        commit: {SHA}");
     let journey = "        journeys: [ReaderTests.swift#ReaderTests.testOpen]";
-    let cases: [(&str, &str, Option<&str>, &str); 6] = [
+    let cases: [(&str, &str, Option<&str>, &str); 11] = [
         (
             "verifier-is-author",
             "        by: agy",
@@ -185,6 +199,37 @@ fn one_line_mutations_of_a_valid_record_exit_non_zero() {
             Some("      implemented_by: \" \""),
             "verification requires implemented_by",
         ),
+        (
+            // `ſ` (long s) folds to `s`: the same verifier spelled differently.
+            "verifier-is-author-folded",
+            "        by: agy",
+            Some("        by: \"ſol\""),
+            "verifier must differ from implemented_by",
+        ),
+        (
+            "blank-journey",
+            journey,
+            Some("        journeys: [\" \"]"),
+            "verification evidence must not be blank",
+        ),
+        (
+            "invisible-journey",
+            journey,
+            Some("        journeys: [\"\u{200B}\"]"),
+            "verification evidence must not be blank",
+        ),
+        (
+            "hangul-filler-journey",
+            journey,
+            Some("        journeys: [\"\u{3164}\"]"),
+            "verification evidence must not be blank",
+        ),
+        (
+            "abbreviated-commit",
+            &commit,
+            Some("        commit: 0123456"),
+            "abbreviated commit is not an exact pin",
+        ),
     ];
     for (name, from, to, message) in cases {
         let f = Fixture::new(name);
@@ -201,28 +246,21 @@ fn one_line_mutations_of_a_valid_record_exit_non_zero() {
     }
 }
 
-/// An abbreviated commit is not an exact pin: the record stays valid (older catalogs carry
-/// them) but is unverified, so the release is not ready.
+/// An abbreviated commit is not an exact pin: `validate` and `gate` reject it, and `track`
+/// never shows the release ready.
 #[test]
-fn abbreviated_commit_is_unverified_not_ready() {
+fn abbreviated_commit_exits_non_zero() {
     let f = Fixture::new("abbreviated");
     f.mutate_line(
         &format!("        commit: {SHA}"),
         Some("        commit: 0123456"),
     );
     let out = f.cli("validate", &[]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let printed = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
-    assert!(
-        printed.contains("abbreviated commit is not an exact pin"),
-        "{printed}"
-    );
-    let carried = f.carried();
-    assert_eq!(carried["ready"], false, "{carried}");
-    assert_eq!(
-        carried["unverified"]["ios"],
-        "unverified (verification does not pin an exact commit)"
-    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("abbreviated commit is not an exact pin"));
+    assert_ne!(f.gate().status.code(), Some(0), "gate");
+    let (out, _) = f.track("json");
+    assert!(!out.status.success(), "track");
 }
 
 /// An implemented claim with no verification record is valid but never ready.
