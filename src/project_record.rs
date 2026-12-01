@@ -370,12 +370,15 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
     // Only a link has a listed name of its own; otherwise the canonical name is the file's
     // real spelling, even where the filesystem ignores case.
     let linked = fs::symlink_metadata(&listed).is_ok_and(|m| m.file_type().is_symlink());
-    let mut problems = Vec::new();
-    for location in [linked.then_some(&listed), Some(&full)]
+    let locations: Vec<&Path> = [linked.then_some(listed.as_path()), Some(full.as_path())]
         .into_iter()
         .flatten()
-    {
-        for problem in layout_problems(&record, location) {
+        .collect();
+    // Once either name sits in a records directory, every name must be `<id>.yaml`.
+    let in_layout = locations.iter().any(|l| reserved_kind(l).is_some());
+    let mut problems = Vec::new();
+    for location in locations {
+        for problem in layout_problems(&record, location, in_layout) {
             if !problems.contains(&problem) {
                 problems.push(problem);
             }
@@ -387,19 +390,27 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
     Ok(record)
 }
 
-/// What is wrong with `record` living at `location` (a canonical directory plus file name).
-fn layout_problems(record: &Record, location: &Path) -> Problems {
-    let mut problems = Vec::new();
-    let expected = match location
+/// The record kind a `claims/` or `checks/` parent directory holds.
+fn reserved_kind(location: &Path) -> Option<&'static str> {
+    match location
         .parent()
         .and_then(Path::file_name)
         .and_then(|n| n.to_str())
     {
-        Some("claims") => "claim",
-        Some("checks") => "check",
-        _ => return problems,
-    };
-    if record.kind() != expected {
+        Some("claims") => Some("claim"),
+        Some("checks") => Some("check"),
+        _ => None,
+    }
+}
+
+/// What is wrong with `record` living at `location` (a canonical directory plus file name).
+fn layout_problems(record: &Record, location: &Path, in_layout: bool) -> Problems {
+    let mut problems = Vec::new();
+    let expected = reserved_kind(location);
+    if !in_layout && expected.is_none() {
+        return problems;
+    }
+    if let Some(expected) = expected.filter(|&kind| kind != record.kind()) {
         problems.push(format!(
             "a {} in {}s/; it belongs in {}s/",
             record.kind(),
@@ -494,8 +505,67 @@ fn has_scheme(url: &str) -> bool {
                         .strip_prefix("//")
                         .and_then(|r| r.split(['/', '?', '#']).next())
                         .and_then(|authority| authority.rsplit('@').next())
-                        .is_some_and(|host| !host.is_empty() && !host.starts_with(':')))
+                        .is_some_and(valid_host_port))
         })
+}
+
+/// An RFC 3986 `host [":" port]`: a bracketed IPv6 or IPvFuture literal, or a nonempty
+/// registered name or IPv4 address.
+fn valid_host_port(authority: &str) -> bool {
+    let (host, port) = if let Some(literal) = authority.strip_prefix('[') {
+        let Some((inner, rest)) = literal.split_once(']') else {
+            return false;
+        };
+        let future = inner
+            .strip_prefix(['v', 'V'])
+            .and_then(|f| f.split_once('.'))
+            .is_some_and(|(version, address)| {
+                !version.is_empty()
+                    && version.chars().all(|c| c.is_ascii_hexdigit())
+                    && !address.is_empty()
+                    && address
+                        .chars()
+                        .all(|c| unreserved(c) || sub_delim(c) || c == ':')
+            });
+        if !future && inner.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        match rest {
+            "" => return true,
+            _ => match rest.strip_prefix(':') {
+                Some(port) => ("[]", port),
+                None => return false,
+            },
+        }
+    } else {
+        let (host, port) = authority.rsplit_once(':').unwrap_or((authority, ""));
+        let mut chars = host.chars();
+        let mut name = true;
+        while let Some(c) = chars.next() {
+            name &= if c == '%' {
+                chars.next().is_some_and(|h| h.is_ascii_hexdigit())
+                    && chars.next().is_some_and(|h| h.is_ascii_hexdigit())
+            } else {
+                unreserved(c) || sub_delim(c)
+            };
+        }
+        if host.is_empty() || !name {
+            return false;
+        }
+        (host, port)
+    };
+    !host.is_empty() && port.chars().all(|c| c.is_ascii_digit())
+}
+
+fn unreserved(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~')
+}
+
+fn sub_delim(c: char) -> bool {
+    matches!(
+        c,
+        '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | ';' | '='
+    )
 }
 
 fn check_units(claim: &Claim, problems: &mut Problems) {
@@ -787,11 +857,17 @@ impl RecordSet {
         let mut problems = Vec::new();
         for directory in ["claims", "checks"] {
             let path = root.join(directory);
-            if !path.is_dir() {
-                if fs::symlink_metadata(&path).is_ok() {
-                    problems.push(format!("{}: not a directory", path.display()));
+            match fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    problems.push(format!("{}: {e}", path.display()));
+                    continue;
                 }
-                continue;
+                Ok(_) if !path.is_dir() => {
+                    problems.push(format!("{}: not a directory", path.display()));
+                    continue;
+                }
+                Ok(_) => {}
             }
             let mut files = Vec::new();
             match fs::read_dir(&path) {
@@ -1171,6 +1247,10 @@ mod tests {
         for valid in [
             "https://example.org/a",
             "http://user@example.org:8080?q",
+            "https://[2001:db8::1]:443/a",
+            "https://[v1.fe80::a]/a",
+            "https://192.0.2.1/a",
+            "https://ex%41mple.org/a",
             "mailto:team@example.org",
             "urn:example:a",
         ] {
@@ -1188,6 +1268,14 @@ mod tests {
             "https://user@/a",
             "https://:443/a",
             "https:// /log",
+            "https://[]/log",
+            "https://[/log",
+            "https://[2001:db8::1/a",
+            "https://[2001:db8::1]x/a",
+            "https://[not-an-address]/a",
+            "https://ex%4/a",
+            "https://exa<mple.org/a",
+            "https://example.org:80a/a",
         ] {
             assert!(!has_scheme(invalid), "{invalid}");
         }
@@ -1354,6 +1442,39 @@ mod tests {
             .join("\n");
         assert!(text.contains("file must be named"), "{text}");
         assert!(load(root.join(format!("claims/{id}.yaml"))).is_ok());
+        fs::remove_file(root.join("claims/misnamed.yaml")).expect("rm");
+        fs::remove_file(root.join(format!("claims/{id}.yaml"))).expect("rm");
+        fs::write(root.join("store/other.txt"), CLAIM).expect("write");
+        std::os::unix::fs::symlink(
+            root.join("store/other.txt"),
+            root.join(format!("claims/{id}.yaml")),
+        )
+        .expect("link");
+        let text = RecordSet::load(&root)
+            .expect_err("misnamed target")
+            .join("\n");
+        assert!(
+            text.contains(&format!("file must be named {id}.yaml")),
+            "{text}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn record_set_reports_unreadable_directories() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("concordance-perm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("claims")).expect("mkdir");
+        fs::write(root.join("claims/widget.release-checks-pass.yaml"), CLAIM).expect("write");
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o600)).expect("chmod");
+        // Privileged users ignore search permission; there is nothing to observe then.
+        if fs::symlink_metadata(root.join("claims")).is_err() {
+            let text = RecordSet::load(&root).expect_err("unreadable").join("\n");
+            assert!(text.contains("claims"), "{text}");
+        }
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).expect("chmod");
         let _ = fs::remove_dir_all(&root);
     }
 
