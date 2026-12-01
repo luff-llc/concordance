@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 10;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CHECK_SUITES: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -460,6 +461,11 @@ struct CheckPage {
     check_runs: Vec<CheckRun>,
 }
 
+#[derive(Deserialize)]
+struct CheckSuiteCount {
+    total_count: usize,
+}
+
 fn parent_page<T>(
     items: Vec<T>,
     kind: &str,
@@ -561,11 +567,24 @@ fn collect(
             })
         },
     )?;
-    let check_commit = selected_sha.to_ascii_lowercase();
+    let check_root = format!("{root}/commits/{}", selected_sha.to_ascii_lowercase());
+    let suite_count: CheckSuiteCount = response(
+        "check-suites-1.json",
+        read(
+            "check-suites-1.json",
+            &format!("{check_root}/check-suites?per_page=1"),
+        ),
+    )?;
+    if suite_count.total_count > MAX_CHECK_SUITES {
+        return fail(format!(
+            "cannot establish completeness of GitHub check runs: the selected commit has {} check suites (limit {MAX_CHECK_SUITES})",
+            suite_count.total_count
+        ));
+    }
     let check_runs = pages(
         &mut read,
         "check-runs",
-        &format!("{root}/commits/{check_commit}/check-runs?filter=all"),
+        &format!("{check_root}/check-runs?filter=all"),
         |item: &CheckRun| item.id,
         |page: CheckPage| {
             for run in &page.check_runs {
@@ -876,6 +895,47 @@ mod tests {
         assert_eq!(snapshot.selected_sha, sha.to_ascii_lowercase());
         assert_eq!(snapshot.check_runs[0].head_sha, sha);
         Ok(())
+    }
+
+    #[test]
+    fn requires_check_suite_count_to_be_within_the_api_limit() -> Result<()> {
+        for count in [1_000, 1_001] {
+            let mut read_runs = false;
+            let result = merged_with(|name, endpoint| {
+                if name == "check-runs-1.json" {
+                    read_runs = true;
+                }
+                (name == "check-suites-1.json").then(|| {
+                    assert_eq!(
+                        endpoint,
+                        "repos/example-org/example-repo/commits/abcdef1234567890abcdef1234567890abcdef12/check-suites?per_page=1"
+                    );
+                    Ok(serde_json::to_vec(&serde_json::json!({"total_count": count}))?)
+                })
+            });
+            if count == 1_000 {
+                assert_eq!(result?.check_runs.len(), 1);
+                assert!(read_runs);
+            } else {
+                let error = result.expect_err("the API omits runs from older suites");
+                assert!(error.to_string().contains("cannot establish completeness"));
+                assert!(error.to_string().contains("1001 check suites"));
+                assert!(!read_runs);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_a_missing_check_suite_page() {
+        let error = merged_with(|name, _| {
+            (name == "check-suites-1.json")
+                .then(|| Err(std::io::Error::from(std::io::ErrorKind::NotFound).into()))
+        })
+        .expect_err("a missing check-suite page must not be treated as empty");
+        assert!(error
+            .to_string()
+            .contains("failed to fetch check-suites-1.json"));
     }
 
     #[test]
