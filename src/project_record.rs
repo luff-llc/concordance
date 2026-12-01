@@ -725,6 +725,9 @@ impl RecordSet {
         for directory in ["claims", "checks"] {
             let path = root.join(directory);
             if !path.is_dir() {
+                if path.exists() {
+                    problems.push(format!("{}: not a directory", path.display()));
+                }
                 continue;
             }
             let mut files = Vec::new();
@@ -771,6 +774,34 @@ impl RecordSet {
             if let Some(earlier) = &claim.supersedes {
                 if !set.claims.contains_key(earlier) {
                     problems.push(format!("claim {id}: supersedes unknown claim {earlier}"));
+                }
+            }
+        }
+        for (kind, chains) in [
+            (
+                "claim",
+                set.claims
+                    .iter()
+                    .map(|(id, c)| (id.as_str(), c.supersedes.as_deref()))
+                    .collect::<BTreeMap<_, _>>(),
+            ),
+            (
+                "check",
+                set.checks
+                    .iter()
+                    .map(|(id, c)| (id.as_str(), c.supersedes.as_deref()))
+                    .collect(),
+            ),
+        ] {
+            for &id in chains.keys() {
+                let mut seen = BTreeSet::from([id]);
+                let mut next = chains.get(id).copied().flatten();
+                while let Some(earlier) = next {
+                    if !seen.insert(earlier) {
+                        problems.push(format!("{kind} {id}: supersedes chain loops at {earlier}"));
+                        break;
+                    }
+                    next = chains.get(earlier).copied().flatten();
                 }
             }
         }
@@ -1100,6 +1131,28 @@ mod tests {
             .expect_err("stale unit outcome")
             .join("\n");
         assert!(text.contains("outcome"), "{text}");
+    }
+
+    #[test]
+    fn record_set_rejects_cycles_and_misplaced_directories() {
+        let root = std::env::temp_dir().join(format!("concordance-cycle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("claims")).expect("mkdir");
+        for (id, earlier) in [("a", "b"), ("b", "a")] {
+            let text = edit(
+                CLAIM,
+                "id: widget.release-checks-pass\n",
+                &format!("id: {id}\nsupersedes: {earlier}\n"),
+            );
+            fs::write(root.join(format!("claims/{id}.yaml")), text).expect("write");
+        }
+        let text = RecordSet::load(&root).expect_err("cycle").join("\n");
+        assert!(text.contains("supersedes chain loops"), "{text}");
+        fs::remove_dir_all(root.join("claims")).expect("rm");
+        fs::write(root.join("claims"), CLAIM).expect("write");
+        let text = RecordSet::load(&root).expect_err("file").join("\n");
+        assert!(text.contains("not a directory"), "{text}");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
