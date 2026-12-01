@@ -359,6 +359,21 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
 }
 
 fn check_attribution(at: &str, a: &Attribution, problems: &mut Problems) {
+    for (field, value) in [
+        ("principal", Some(&a.principal)),
+        ("author.id", Some(&a.author.id)),
+        ("harness", a.harness.as_ref()),
+        ("model", a.model.as_ref()),
+        ("delegator", a.delegator.as_ref()),
+        ("source.system", Some(&a.source.system)),
+        ("source.account", Some(&a.source.account)),
+    ] {
+        if value.is_some_and(|v| v.trim().is_empty()) {
+            problems.push(format!(
+                "{at}.{field}: blank; write \"{UNKNOWN}\" when it is not known"
+            ));
+        }
+    }
     if a.author.kind != AuthorKind::Human {
         for (field, value) in [("harness", &a.harness), ("model", &a.model)] {
             if value.is_none() {
@@ -628,7 +643,9 @@ pub fn assess(claim: &Claim, check: &Check) -> Result<Assessment, Problems> {
         .collect();
     let outcome = Outcome::combine(units.values().copied());
     let (checker, author) = (&check.attribution.author.id, &claim.attribution.author.id);
-    let independent = !schema::same_identity(checker, author)
+    let independent = !checker.trim().is_empty()
+        && !author.trim().is_empty()
+        && !schema::same_identity(checker, author)
         && !schema::same_identity(checker, UNKNOWN)
         && !schema::same_identity(author, UNKNOWN);
     Ok(Assessment {
@@ -908,6 +925,21 @@ mod tests {
         .contains("delegator: names the author"));
         assert!(problems(&edit(CLAIM, "    account: implementer-bot\n", ""))
             .contains("missing required field account"));
+    }
+
+    #[test]
+    fn blank_identities_are_rejected() {
+        let text = problems(&edit(CHECK, "    id: checker-agent\n", "    id: \"  \"\n"));
+        assert!(text.contains("author.id: blank"), "{text}");
+        assert!(problems(&edit(
+            CLAIM,
+            "  model: example-model-1\n",
+            "  model: \" \"\n"
+        ))
+        .contains("model: blank"));
+        let mut blank = check(CHECK);
+        blank.attribution.author.id = " ".into();
+        assert!(!assess(&claim(CLAIM), &blank).expect("assess").independent);
     }
 
     #[test]
