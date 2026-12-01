@@ -502,18 +502,30 @@ pub(crate) fn check_platform(
             "",
             "verification must pin the exact commit it checked (commit: full SHA)",
         ),
-        // Older records pin abbreviations; they stay valid but never count as verified.
         Some(commit) if schema::valid_commit(commit) && !schema::exact_commit(commit) => report
-            .warning(
+            .error(
                 "verification",
                 entry,
                 platform,
                 commit,
-                "abbreviated commit is not an exact pin; the record is unverified until it names the full SHA",
+                "abbreviated commit is not an exact pin (commit: full SHA)",
             ),
         Some(_) => {}
     }
-    if v.captures.is_empty() && v.journeys.is_empty() {
+    if v.captures
+        .iter()
+        .chain(&v.journeys)
+        .any(|s| !schema::names_evidence(s))
+    {
+        report.error(
+            "verification",
+            entry,
+            platform,
+            &v.by,
+            "verification evidence must not be blank",
+        );
+    }
+    if !v.has_captures() && !v.has_journeys() {
         report.error(
             "verification",
             entry,
