@@ -459,7 +459,11 @@ pub(crate) fn check_platform(
             ),
         );
     }
-    if record.implemented_by.is_none() {
+    if record
+        .implemented_by
+        .as_deref()
+        .is_none_or(|by| by.trim().is_empty())
+    {
         report.error(
             "verification",
             entry,
@@ -468,13 +472,54 @@ pub(crate) fn check_platform(
             "verification requires implemented_by",
         );
     }
-    if record.implemented_by.as_deref() == Some(v.by.as_str()) {
+    if v.by.trim().is_empty() {
+        report.error(
+            "verification",
+            entry,
+            platform,
+            "",
+            "verification must name its verifier (by)",
+        );
+    }
+    if record
+        .implemented_by
+        .as_deref()
+        .is_some_and(|by| schema::same_identity(by, &v.by))
+    {
         report.error(
             "verification",
             entry,
             platform,
             &v.by,
             "verifier must differ from implemented_by",
+        );
+    }
+    match v.commit.as_deref() {
+        None => report.error(
+            "verification",
+            entry,
+            platform,
+            "",
+            "verification must pin the exact commit it checked (commit: full SHA)",
+        ),
+        // Older records pin abbreviations; they stay valid but never count as verified.
+        Some(commit) if schema::valid_commit(commit) && !schema::exact_commit(commit) => report
+            .warning(
+                "verification",
+                entry,
+                platform,
+                commit,
+                "abbreviated commit is not an exact pin; the record is unverified until it names the full SHA",
+            ),
+        Some(_) => {}
+    }
+    if v.captures.is_empty() && v.journeys.is_empty() {
+        report.error(
+            "verification",
+            entry,
+            platform,
+            &v.by,
+            "verification needs at least one capture or journey",
         );
     }
     for (field, commit) in [

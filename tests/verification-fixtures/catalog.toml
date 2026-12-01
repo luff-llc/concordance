@@ -1,0 +1,10 @@
+# A verification record that counts: a verifier other than the implementer, an exact commit,
+# and a journey. tests/verification.rs mutates single lines of catalog/reader.yaml.
+[platforms]
+ios = "native"
+android = "native"
+
+[report]
+title = "Verification rule"
+baseline = "ios"
+target = "android"

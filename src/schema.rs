@@ -35,6 +35,16 @@ pub fn valid_commit(s: &str) -> bool {
     (7..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
+/// A full Git object name (SHA-1 or SHA-256): an exact commit, never an abbreviation.
+pub fn exact_commit(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Whether two IDs name the same person or agent, ignoring (Unicode) case and surrounding space.
+pub fn same_identity(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
 pub fn validate(value: &Value) -> Result<()> {
     validate_document(value, SCHEMA)
 }

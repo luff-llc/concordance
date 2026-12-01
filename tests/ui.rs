@@ -738,7 +738,7 @@ fn capture_coverage_counts_produced_skipped_and_missing_and_blocks_verification(
         f.edit("catalog/demo.yaml", |v| {
             v[0]["platforms"]["android"]["implemented_by"] = json!("sol");
             v[0]["platforms"]["android"]["verification"] =
-                json!({"by": "agy", "at": "2026-11-20", "captures": captures});
+                json!({"by": "agy", "at": "2026-11-20", "commit": "0123456789abcdef0123456789abcdef01234567", "captures": captures});
         });
     };
     verify(json!(["demo.dark"]));
@@ -817,7 +817,7 @@ fn compare_writes_side_by_side_pairs_and_review_notes_fold_into_proposed_verific
     // A reviewer's notes survive regeneration and pre-fill the form.
     let write_review = |dark: &str, notes: &str| {
         let review = json!({
-            "version": 1, "reviewer": "agy", "at": "2026-11-20", "commit": "abcdef1",
+            "version": 1, "reviewer": "agy", "at": "2026-11-20", "commit": "0123456789abcdef0123456789abcdef01234567",
             "baseline": "ios", "target": "android",
             "pairs": [
                 {"screen": "demo", "state": "populated", "verdict": "same", "differences": ""},
@@ -1133,6 +1133,8 @@ fn platform_and_fixture_verdicts_need_notes_count_as_equivalent_or_tooling_debt(
         "agy",
         "--at",
         "2026-11-20",
+        "--commit",
+        "0123456789abcdef0123456789abcdef01234567",
     ]));
     success(set(&[
         "demo.dark",

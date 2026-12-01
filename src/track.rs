@@ -104,7 +104,7 @@ pub struct ReleaseView {
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Readiness {
-    /// Carried items still open: entries not implemented on every built platform, and
+    /// Carried items still open: entries not verified on every built platform, and
     /// issues that are not verified or closed.
     pub open: usize,
     pub total: usize,
@@ -120,7 +120,11 @@ pub struct CarriedItem {
     pub statuses: BTreeMap<String, String>,
     /// Issue state. `None` for entries.
     pub state: Option<String>,
+    /// Entries: verified or not applicable on every built platform. Issues: done.
     pub ready: bool,
+    /// Entry: built platform -> why it is not verified (unverified or unknown).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unverified: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -201,6 +205,23 @@ fn release_ref(release: &Release) -> ReleaseRef {
         released: release.released.clone(),
     }
 }
+/// Why an entry's platform record is not verified, including the entry's `verify_requires`.
+fn entry_unverified_reason(entry: &Entry, record: &crate::Platform) -> Option<String> {
+    if record.status != Status::Implemented {
+        return Some(record.status.as_str().to_owned());
+    }
+    if let Some(reason) = record.unverified_reason() {
+        return Some(format!("unverified ({reason})"));
+    }
+    let lacking = entry.missing_verification_evidence(record.verification.as_ref()?);
+    (!lacking.is_empty()).then(|| {
+        format!(
+            "unverified (verification lacks a required {})",
+            lacking.join(" and a ")
+        )
+    })
+}
+
 fn statuses(entry: &Entry) -> BTreeMap<String, String> {
     entry
         .platforms
@@ -260,18 +281,27 @@ impl Catalog {
                 release.builds.keys().collect()
             };
             built.dedup();
-            let ready = built.iter().all(|p| {
-                entry.platforms.get(*p).is_some_and(|r| {
-                    matches!(r.status, Status::Implemented | Status::NotApplicable)
+            // Ready means verified (or not applicable) on every built platform; an
+            // implemented claim alone is not ready.
+            let pending: BTreeMap<String, String> = built
+                .iter()
+                .filter_map(|p| {
+                    let reason = match entry.platforms.get(*p) {
+                        None => "unknown (no record)".to_owned(),
+                        Some(r) if r.status == Status::NotApplicable => return None,
+                        Some(r) => entry_unverified_reason(entry, r)?,
+                    };
+                    Some(((*p).clone(), reason))
                 })
-            });
+                .collect();
             return CarriedItem {
                 id: id.into(),
                 kind: "entry".into(),
                 title: entry.title.clone(),
                 statuses: statuses(entry),
                 state: None,
-                ready,
+                ready: pending.is_empty(),
+                unverified: pending,
             };
         }
         match self.tracker.issue(id) {
@@ -282,6 +312,7 @@ impl Catalog {
                 statuses: BTreeMap::new(),
                 state: Some(self.issue_state_label(issue)),
                 ready: issue.state.is_done(),
+                unverified: BTreeMap::new(),
             },
             None => CarriedItem {
                 id: id.into(),
@@ -290,6 +321,7 @@ impl Catalog {
                 statuses: BTreeMap::new(),
                 state: None,
                 ready: false,
+                unverified: BTreeMap::new(),
             },
         }
     }
@@ -795,7 +827,20 @@ impl TrackView {
                         format!("`{}` {}", c.id, c.title),
                         c.kind.clone(),
                         status,
-                        if c.ready { "yes" } else { "no" }.into(),
+                        if c.ready {
+                            "yes".into()
+                        } else if c.unverified.is_empty() {
+                            "no".into()
+                        } else {
+                            format!(
+                                "no: {}",
+                                c.unverified
+                                    .iter()
+                                    .map(|(p, r)| format!("{p} {r}"))
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            )
+                        },
                     ]));
                 }
             }
