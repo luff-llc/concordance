@@ -1,0 +1,32 @@
+{
+  "total_count": 1,
+  "check_runs": [
+    {
+      "id": 7001,
+      "check_suite": {
+        "id": 7101
+      },
+      "head_sha": "1234567890abcdef1234567890abcdef12345678",
+      "name": "Example tests",
+      "status": "completed",
+      "conclusion": "success",
+      "html_url": "/example-org/example-repo/runs/7001",
+      "details_url": null,
+      "started_at": "2025-01-02T12:00:00Z",
+      "completed_at": "2025-01-02T12:00:00Z",
+      "app": {
+        "id": 8001,
+        "slug": "example-checks",
+        "owner": {
+          "id": 1003,
+          "login": "example-automation"
+        }
+      },
+      "output": {
+        "title": "Example tests",
+        "summary": "All example tests passed.",
+        "text": null
+      }
+    }
+  ]
+}
