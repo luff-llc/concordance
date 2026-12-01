@@ -17,7 +17,7 @@
     android: { status: implemented }
   acceptance:
     - { given: a library, when: the person acts, then: it works }
-  shared_with: ["marginalia:player.skip-forward"]
+  shared_with: ["example-notes:player.skip-forward"]
 - id: player.speed
   title: Playback speed
   summary: Playback speed as a person expects.
@@ -37,4 +37,4 @@
     android: { status: partial }
   acceptance:
     - { given: a library, when: the person acts, then: it works }
-  shared_with: ["marginalia:player.speed-menu"]
+  shared_with: ["example-notes:player.speed-menu"]

@@ -1,0 +1,64 @@
+- id: ci.main-steps-pass-macos
+  title: Sample macOS check passes
+  summary: The sample check completes on macOS.
+  impact: high
+  surfaces: [ci]
+  interactions:
+    - trigger: Run the sample check on macOS
+      result: The check exits successfully.
+  states: [passing]
+  settings: []
+  data:
+    reads: [example input]
+    writes: []
+  copy: []
+  accessibility:
+    label: Sample macOS check
+    identifier: ci.main-steps-pass-macos
+    notes: []
+  design: []
+  depends_on: []
+  verify_requires: [journey]
+  platforms:
+    example-ci:
+      status: implemented
+      implemented_by: example-author
+      verification:
+        by: example-reviewer
+        at: 2026-12-01
+        commit: 0123456789abcdef0123456789abcdef01234567
+        journeys: [checks.yaml#macos]
+  acceptance:
+    - given: The example input
+      when: An independent reviewer runs the check on macOS
+      then: The check exits successfully.
+
+- id: ci.main-steps-pass-linux
+  title: Sample Linux check passes
+  summary: The sample check completes on Linux.
+  impact: high
+  surfaces: [ci]
+  interactions:
+    - trigger: Run the sample check on Linux
+      result: The check exits successfully.
+  states: [passing]
+  settings: []
+  data:
+    reads: [example input]
+    writes: []
+  copy: []
+  accessibility:
+    label: Sample Linux check
+    identifier: ci.main-steps-pass-linux
+    notes: []
+  design: []
+  depends_on: []
+  verify_requires: [journey]
+  platforms:
+    example-ci:
+      status: implemented
+      implemented_by: example-author
+  acceptance:
+    - given: The example input
+      when: An independent reviewer runs the check on Linux
+      then: The check exits successfully.

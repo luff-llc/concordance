@@ -274,25 +274,21 @@ fn unrecorded_platform_is_unknown() {
     assert_eq!(carried["unverified"]["web"], "unknown (no record)");
 }
 
-/// The first real record: galley#163's claim at its merge commit, verified only for the
-/// steps an outside checker ran; the Linux-only part stays unverified.
+/// The sample records verify only the check an independent reviewer ran.
 #[test]
-fn galley_163_record_verifies_only_what_was_checked() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("records/galley-pr-163");
+fn example_record_verifies_only_what_was_checked() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("records/example-ci-verification");
     let out = Command::new(env!("CARGO_BIN_EXE_concordance"))
         .arg("validate")
         .arg(&dir)
         .output()
         .expect("run CLI");
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let printed = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
-    assert!(
-        printed.contains("dab111500a71d51c60b3b45016c7627568380d80"),
-        "{printed}"
-    );
     let catalog = concordance::Catalog::load(&dir).expect("catalog");
-    let checked = &catalog.entries["ci.main-steps-pass-macos"].platforms["galley"];
+    let checked = &catalog.entries["ci.main-steps-pass-macos"].platforms["example-ci"];
+    let verification = checked.verification.as_ref().expect("verification record");
+    assert_eq!(verification.commit.as_deref(), Some(SHA));
     assert_eq!(checked.unverified_reason(), None);
-    let linux = &catalog.entries["ci.main-steps-pass-linux"].platforms["galley"];
+    let linux = &catalog.entries["ci.main-steps-pass-linux"].platforms["example-ci"];
     assert_eq!(linux.unverified_reason(), Some("no verification record"));
 }
