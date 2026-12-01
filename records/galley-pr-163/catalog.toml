@@ -1,6 +1,6 @@
 # Verification records for claims made in luff-llc/galley, in Concordance's catalog format.
-# The first: galley#163 says main's checks pass. It stays unverified until a checker other
-# than its implementer reruns them at the merge commit and the result is recorded here.
+# The first: galley#163 says main's checks pass at its merge commit. A part counts as verified
+# only once a checker other than its implementer has rerun it there (catalog/ci.yaml).
 [platforms]
 galley = "galley"
 

@@ -274,10 +274,10 @@ fn unrecorded_platform_is_unknown() {
     assert_eq!(carried["unverified"]["web"], "unknown (no record)");
 }
 
-/// The first real record: galley#163's claim is valid, cites its merge commit, and stays
-/// unverified until an outside checker's result is recorded.
+/// The first real record: galley#163's claim at its merge commit, verified only for the
+/// steps an outside checker ran; the Linux-only part stays unverified.
 #[test]
-fn galley_163_record_is_pending() {
+fn galley_163_record_verifies_only_what_was_checked() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("records/galley-pr-163");
     let out = Command::new(env!("CARGO_BIN_EXE_concordance"))
         .arg("validate")
@@ -291,6 +291,8 @@ fn galley_163_record_is_pending() {
         "{printed}"
     );
     let catalog = concordance::Catalog::load(&dir).expect("catalog");
-    let record = &catalog.entries["ci.main-checks-pass"].platforms["galley"];
-    assert_eq!(record.unverified_reason(), Some("no verification record"));
+    let checked = &catalog.entries["ci.main-steps-pass-macos"].platforms["galley"];
+    assert_eq!(checked.unverified_reason(), None);
+    let linux = &catalog.entries["ci.main-steps-pass-linux"].platforms["galley"];
+    assert_eq!(linux.unverified_reason(), Some("no verification record"));
 }
