@@ -29,10 +29,15 @@
       source: [.github/workflows/ci.yml]
       tests: [.github/workflows/ci.yml]
       notes: >-
-        Pending: Claude's outside recheck, posted on
-        https://github.com/luff-llc/galley/pull/164. Record its result as `verification`
-        (by: the checker, commit: dab111500a71d51c60b3b45016c7627568380d80, journeys: the
-        jobs it ran). Until then this claim is unverified and never ready.
+        Unverified. Outside checks at dab111500a71d51c60b3b45016c7627568380d80, newest first.
+        Codex (OpenAI codex-cli 0.171.0, macOS arm64), 2026-12-01: PARTIAL, not a
+        verification. Every command it ran passed, but none of the three jobs (verify,
+        node-acceptance, verifier-isolation) ran completely: Rust, the WASM build, the
+        Bun/Node test suites, the browser smokes, the audits and the Linux-only steps were
+        not run (https://github.com/luff-llc/galley/pull/164#issuecomment-7304666486).
+        Pending: Claude's recheck on https://github.com/luff-llc/galley/pull/164. Only a
+        check that runs a job completely becomes `verification` (by: the checker, commit:
+        the merge commit, journeys: the jobs it ran), and it covers only those jobs.
   acceptance:
     - given: a clean checkout of dab111500a71d51c60b3b45016c7627568380d80
       when: someone other than the implementer runs every CI job
