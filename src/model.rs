@@ -145,6 +145,20 @@ pub struct Verification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
 }
+impl Verification {
+    /// At least one capture key that names something.
+    pub fn has_captures(&self) -> bool {
+        self.captures
+            .iter()
+            .any(|c| crate::schema::names_evidence(c))
+    }
+    /// At least one journey that names something.
+    pub fn has_journeys(&self) -> bool {
+        self.journeys
+            .iter()
+            .any(|j| crate::schema::names_evidence(j))
+    }
+}
 
 /// A capture key names a declared `screen.state`; anything path-like is a file.
 pub fn is_capture_key(capture: &str) -> bool {
@@ -179,7 +193,7 @@ impl Platform {
         if !v.commit.as_deref().is_some_and(crate::schema::exact_commit) {
             return Some("verification does not pin an exact commit");
         }
-        if v.captures.is_empty() && v.journeys.is_empty() {
+        if !v.has_captures() && !v.has_journeys() {
             return Some("verification has no captures or journeys");
         }
         None
@@ -243,8 +257,8 @@ impl Entry {
         self.verification_requirements()
             .into_iter()
             .filter_map(|r| match r {
-                VerifyEvidence::Capture if v.captures.is_empty() => Some("capture"),
-                VerifyEvidence::Journey if v.journeys.is_empty() => Some("journey"),
+                VerifyEvidence::Capture if !v.has_captures() => Some("capture"),
+                VerifyEvidence::Journey if !v.has_journeys() => Some("journey"),
                 _ => None,
             })
             .collect()

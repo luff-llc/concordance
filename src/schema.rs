@@ -40,9 +40,16 @@ pub fn exact_commit(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Whether two IDs name the same person or agent, ignoring (Unicode) case and surrounding space.
+/// Whether two IDs name the same person or agent, ignoring surrounding space and Unicode case
+/// (folded through upper case, so `ß` matches `SS` and `ſ` matches `s`).
 pub fn same_identity(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
+    let fold = |s: &str| s.trim().to_uppercase().to_lowercase();
+    fold(a) == fold(b)
+}
+
+/// A capture key or journey that names something: not empty or only whitespace.
+pub fn names_evidence(s: &str) -> bool {
+    !s.trim().is_empty()
 }
 
 pub fn validate(value: &Value) -> Result<()> {

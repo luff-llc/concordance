@@ -489,9 +489,9 @@ platforms:
 
 `verified` is derived, never stored. A record is verified only when its status is
 implemented, `implemented_by` is recorded, `verification` is present, `by` differs
-from `implemented_by` (ignoring case and surrounding space), `commit` pins the exact
-commit reviewed (a full 40- or 64-character SHA, never an abbreviation), `captures` or
-`journeys` is non-empty, and the record has the evidence the entry requires. Anything
+from `implemented_by` (ignoring surrounding space and Unicode case, so `ß` matches `SS`),
+`commit` pins the exact commit reviewed (a full 40- or 64-character SHA, never an
+abbreviation), `captures` or `journeys` names at least one non-blank item, and the record has the evidence the entry requires. Anything
 else is unverified, and a release carrying it is not ready (see `track`).
 
 An entry's optional `verify_requires: [capture, journey]` names that evidence. The
@@ -504,11 +504,11 @@ capture is skipped or missing withdraws verification (see [UI contracts](ui.md))
 
 `validate` (and every command that loads the catalog, including `gate` and `track`)
 rejects verification without `implemented_by`, a verifier equal to it, without a
-`commit`, with neither captures nor journeys, verification on
+`commit` or with an abbreviated one, with neither captures nor journeys, with a blank
+capture or journey, verification on
 a `missing` or `not-applicable` record, invalid dates, non-hexadecimal commits, missing
 capture files, missing journey files, and capture keys that are not declared screen
-states. An abbreviated `commit` is a warning: the record stays valid but is unverified
-until it names the full SHA. Catalogs without `verification` need no change: `shipped`
+states. Catalogs without `verification` need no change: `shipped`
 without it reads as implemented and unverified.
 
 Reports never print a single "shipped" total. The summary and area table show
