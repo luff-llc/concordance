@@ -396,6 +396,16 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
 }
 
 /// The record kind a `claims/` or `checks/` parent directory holds.
+/// A letter or digit that renders: excludes the default-ignorable fillers Unicode still
+/// classes as letters (Hangul and Khmer fillers).
+fn visible_alphanumeric(c: char) -> bool {
+    c.is_alphanumeric()
+        && !matches!(
+            c,
+            '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{3164}' | '\u{FFA0}'
+        )
+}
+
 fn reserved_kind(location: &Path) -> Option<&'static str> {
     match location
         .parent()
@@ -644,7 +654,7 @@ fn check_step(at: &str, step: &Step, problems: &mut Problems) {
     }
     if let Some(journey) = &step.journey {
         let (path, _) = crate::split_anchor(journey);
-        let named = |part: &str| part.chars().any(char::is_alphanumeric);
+        let named = |part: &str| part.chars().any(visible_alphanumeric);
         if !schema::names_evidence(journey) || !named(path) {
             problems.push(format!("{at}.journey: needs a file path"));
         }
@@ -1282,12 +1292,19 @@ mod tests {
         assert!(step("\"tests/a.rs#   \"")
             .join("\n")
             .contains("needs a test name"));
-        for journey in ["tests/a.rs", "\"tests/a.rs#\u{200B}\""] {
+        for journey in [
+            "tests/a.rs",
+            "\"tests/a.rs#\u{200B}\"",
+            "\"tests/a.rs#\u{3164}\"",
+        ] {
             assert!(
                 step(journey).join("\n").contains("needs a test name"),
                 "{journey}"
             );
         }
+        assert!(step("\"\u{3164}#Suite.method\"")
+            .join("\n")
+            .contains("needs a file path"));
         assert!(step("\"\u{200B}#Suite.method\"")
             .join("\n")
             .contains("needs a file path"));

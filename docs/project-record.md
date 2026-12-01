@@ -162,7 +162,7 @@ attribution:
 No identity field may be blank; write `unknown` instead. Every text field (statements,
 reasons, evidence references, capture and journey references) needs a non-whitespace
 character. A capture key or journey reference needs an ASCII letter or digit, as catalog
-evidence does, and a journey's path and test name each need a letter or digit (any
+evidence does, and a journey's path and test name each need a visible letter or digit (any
 script), so an invisible character such as U+200B names nothing. So does a command's program name (`argv[0]`) and each
 `environment.tools` name; later arguments are kept verbatim. A delegator that names the
 author is rejected; omit it when nobody else handed the work
