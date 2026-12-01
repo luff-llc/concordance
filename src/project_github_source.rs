@@ -86,7 +86,14 @@ pub struct CheckRun {
 pub struct CheckApp {
     pub id: u64,
     pub slug: Option<String>,
-    pub owner: Option<Account>,
+    pub owner: Option<CheckAppOwner>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum CheckAppOwner {
+    User(Account),
+    Enterprise { id: u64, slug: String },
 }
 
 #[derive(Debug, Deserialize)]
@@ -500,6 +507,38 @@ mod tests {
             target.repository = repository.into();
             assert!(target.validate().is_err(), "{repository}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn retains_user_and_enterprise_check_app_owners() -> Result<()> {
+        let user_snapshot = replay(fixture("merged"))?;
+        assert!(matches!(
+            user_snapshot.check_runs[0]
+                .app
+                .as_ref()
+                .and_then(|app| app.owner.as_ref()),
+            Some(CheckAppOwner::User(Account { id: 1003, login }))
+                if login == "example-automation"
+        ));
+
+        let enterprise_snapshot = merged_with(|name, _| {
+            (name == "check-runs-1.json").then(|| {
+                let file = File::open(fixture("merged").join(name))?;
+                let mut page: Value = serde_json::from_reader(file)?;
+                page["check_runs"][0]["app"]["owner"] =
+                    serde_json::json!({"id": 9001, "slug": "example-enterprise"});
+                Ok(serde_json::to_vec(&page)?)
+            })
+        })?;
+        assert!(matches!(
+            enterprise_snapshot.check_runs[0]
+                .app
+                .as_ref()
+                .and_then(|app| app.owner.as_ref()),
+            Some(CheckAppOwner::Enterprise { id: 9001, slug })
+                if slug == "example-enterprise"
+        ));
         Ok(())
     }
 
