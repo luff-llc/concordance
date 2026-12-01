@@ -5,6 +5,7 @@ use serde::{de::DeserializeOwned, Deserialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read;
+use std::net::Ipv6Addr;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -171,6 +172,87 @@ struct Target {
     revision: Revision,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct HttpOrigin<'a> {
+    scheme: &'static str,
+    host: &'a str,
+    port: u16,
+}
+
+impl PartialEq for HttpOrigin<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.scheme == other.scheme
+            && self.host.eq_ignore_ascii_case(other.host)
+            && self.port == other.port
+    }
+}
+
+impl Eq for HttpOrigin<'_> {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ApiUrl<'a> {
+    origin: Option<HttpOrigin<'a>>,
+    path: &'a str,
+}
+
+impl<'a> ApiUrl<'a> {
+    fn parse(url: &'a str) -> Option<Self> {
+        if url.contains(['?', '#', '\\'])
+            || url
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        {
+            return None;
+        }
+        if url.starts_with('/') {
+            return (!url.starts_with("//")).then_some(Self {
+                origin: None,
+                path: url,
+            });
+        }
+        let (scheme, rest) = url.split_once("://")?;
+        let (scheme, default_port) = if scheme.eq_ignore_ascii_case("https") {
+            ("https", 443)
+        } else if scheme.eq_ignore_ascii_case("http") {
+            ("http", 80)
+        } else {
+            return None;
+        };
+        let (authority, path) = rest.split_at(rest.find('/')?);
+        let (host, port) = if let Some(ipv6) = authority.strip_prefix('[') {
+            let (host, tail) = ipv6.split_once(']')?;
+            host.parse::<Ipv6Addr>().ok()?;
+            let port = if tail.is_empty() {
+                None
+            } else {
+                Some(tail.strip_prefix(':')?)
+            };
+            (&authority[..host.len() + 2], port)
+        } else {
+            let (host, port) = authority
+                .split_once(':')
+                .map_or((authority, None), |(host, port)| (host, Some(port)));
+            if host.is_empty()
+                || !host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            {
+                return None;
+            }
+            (host, port)
+        };
+        let port = match port {
+            Some(port) if port.bytes().all(|b| b.is_ascii_digit()) => port.parse().ok()?,
+            Some(_) => return None,
+            None => default_port,
+        };
+        Some(Self {
+            origin: Some(HttpOrigin { scheme, host, port }),
+            path,
+        })
+    }
+}
+
 impl Target {
     fn validate(&self) -> Result<()> {
         let valid_owner = |s: &str| {
@@ -199,7 +281,7 @@ impl Target {
         Ok(())
     }
 
-    fn validate_pull<'a>(&self, pull: &'a Pull) -> Result<&'a str> {
+    fn validate_pull<'a>(&self, pull: &'a Pull) -> Result<ApiUrl<'a>> {
         if pull.number != self.number
             || !pull
                 .base
@@ -223,15 +305,14 @@ impl Target {
         {
             return fail("GitHub pull response does not contain full revision SHAs");
         }
-        let expected_path = format!("/repos/{}/pulls/{}", self.repository, self.number);
-        let root_len = pull.url.len().saturating_sub(expected_path.len());
-        pull.url
-            .split_at_checked(root_len)
-            .filter(|(_, path)| path.eq_ignore_ascii_case(&expected_path))
-            .map(|(api_root, _)| api_root)
-            .ok_or_else(|| {
-                "GitHub pull API URL does not match the requested repository and number".into()
-            })
+        let expected_path = format!("/repos/{}/pulls/{}", pull.base.repo.full_name, self.number);
+        let mut api_root =
+            ApiUrl::parse(&pull.url).ok_or("GitHub pull response has an invalid API URL")?;
+        api_root.path = api_root
+            .path
+            .strip_suffix(&expected_path)
+            .ok_or("GitHub pull API URL does not match the requested repository and number")?;
+        Ok(api_root)
     }
 
     fn selected_sha<'a>(&self, pull: &'a Pull) -> Result<&'a str> {
@@ -379,12 +460,12 @@ struct CheckPage {
 fn parent_page<T>(
     items: Vec<T>,
     kind: &str,
-    expected_url: &str,
+    expected_url: ApiUrl<'_>,
     parent: impl Fn(&T) -> (u64, &str),
 ) -> Result<(Vec<T>, Option<usize>)> {
     for item in &items {
         let (id, url) = parent(item);
-        if !url.eq_ignore_ascii_case(expected_url) {
+        if ApiUrl::parse(url) != Some(expected_url) {
             return fail(format!("GitHub {kind} {id} belongs to a different parent"));
         }
     }
@@ -401,8 +482,22 @@ fn collect(
     let issue_path = format!("{root}/issues/{}", target.number);
     let pull: Pull = response("pull-start.json", read("pull-start.json", &pull_path))?;
     let api_root = target.validate_pull(&pull)?;
-    let pull_url = format!("{api_root}/{pull_path}");
-    let issue_url = format!("{api_root}/{issue_path}");
+    let pull_parent = format!(
+        "{}/repos/{}/pulls/{}",
+        api_root.path, pull.base.repo.full_name, target.number
+    );
+    let issue_parent = format!(
+        "{}/repos/{}/issues/{}",
+        api_root.path, pull.base.repo.full_name, target.number
+    );
+    let pull_url = ApiUrl {
+        path: &pull_parent,
+        ..api_root
+    };
+    let issue_url = ApiUrl {
+        path: &issue_parent,
+        ..api_root
+    };
     let selected_sha = target.selected_sha(&pull)?.to_owned();
 
     let issue_comments = pages(
@@ -411,7 +506,7 @@ fn collect(
         &format!("{issue_path}/comments"),
         |item: &IssueComment| item.id,
         |batch| {
-            parent_page(batch, "issue comment", &issue_url, |item: &IssueComment| {
+            parent_page(batch, "issue comment", issue_url, |item: &IssueComment| {
                 (item.id, &item.issue_url)
             })
         },
@@ -422,7 +517,7 @@ fn collect(
         &format!("{pull_path}/reviews"),
         |item: &Review| item.id,
         |batch| {
-            parent_page(batch, "review", &pull_url, |item: &Review| {
+            parent_page(batch, "review", pull_url, |item: &Review| {
                 (item.id, &item.pull_request_url)
             })
         },
@@ -433,12 +528,9 @@ fn collect(
         &format!("{pull_path}/comments"),
         |item: &InlineComment| item.id,
         |batch| {
-            parent_page(
-                batch,
-                "inline comment",
-                &pull_url,
-                |item: &InlineComment| (item.id, &item.pull_request_url),
-            )
+            parent_page(batch, "inline comment", pull_url, |item: &InlineComment| {
+                (item.id, &item.pull_request_url)
+            })
         },
     )?;
     let check_runs = pages(
@@ -461,10 +553,7 @@ fn collect(
 
     let after: Pull = response("pull-end.json", read("pull-end.json", &pull_path))?;
     let after_root = target.validate_pull(&after)?;
-    if pull.id != after.id
-        || pull.base.repo.id != after.base.repo.id
-        || !api_root.eq_ignore_ascii_case(after_root)
-    {
+    if pull.id != after.id || pull.base.repo.id != after.base.repo.id || api_root != after_root {
         return fail("GitHub pull identity changed during collection");
     }
     if pull.head.sha != after.head.sha {
@@ -799,6 +888,62 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    fn merged_with_api_roots(root: impl Fn(&str) -> &'static str) -> Result<Snapshot> {
+        let directory = fixture("merged");
+        merged_with(|name, _| {
+            Some(
+                fs::read_to_string(directory.join(name))
+                    .map(|page| {
+                        page.replace("\"/repos/", &format!("\"{}/repos/", root(name)))
+                            .into_bytes()
+                    })
+                    .map_err(Into::into),
+            )
+        })
+    }
+
+    #[test]
+    fn rejects_changed_api_path_prefix_case() {
+        for (file, reason) in [
+            ("issue-comments-1.json", "belongs to a different parent"),
+            ("pull-end.json", "pull identity changed during collection"),
+        ] {
+            let error = merged_with_api_roots(|name| {
+                if name == file {
+                    "https://192.0.2.1/API/v3"
+                } else {
+                    "https://192.0.2.1/api/v3"
+                }
+            })
+            .expect_err("API path comparison must be case-sensitive");
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn accepts_explicit_default_port_and_origin_case_variations() -> Result<()> {
+        for (implicit, explicit) in [
+            (
+                "https://[2001:db8::1]/api/v3",
+                "HTTPS://[2001:DB8::1]:443/api/v3",
+            ),
+            (
+                "http://[2001:db8::1]/api/v3",
+                "HTTP://[2001:DB8::1]:80/api/v3",
+            ),
+        ] {
+            let snapshot = merged_with_api_roots(|name| {
+                if name == "pull-start.json" {
+                    implicit
+                } else {
+                    explicit
+                }
+            })?;
+            assert_eq!(snapshot.pull_id, 2001);
+        }
+        Ok(())
     }
 
     #[test]
