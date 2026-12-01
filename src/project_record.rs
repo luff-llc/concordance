@@ -367,8 +367,14 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
     let listed = fs::canonicalize(parent)
         .map_err(|e| vec![e.to_string()])?
         .join(path.file_name().unwrap_or_default());
+    // Only a link has a listed name of its own; otherwise the canonical name is the file's
+    // real spelling, even where the filesystem ignores case.
+    let linked = fs::symlink_metadata(&listed).is_ok_and(|m| m.file_type().is_symlink());
     let mut problems = Vec::new();
-    for location in [&listed, &full] {
+    for location in [Some(&listed).filter(|_| linked), Some(&full)]
+        .into_iter()
+        .flatten()
+    {
         for problem in layout_problems(&record, location) {
             if !problems.contains(&problem) {
                 problems.push(problem);
