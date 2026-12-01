@@ -489,7 +489,9 @@ platforms:
 
 `verified` is derived, never stored. A record is verified only when its status is
 implemented, `implemented_by` is recorded, `verification` is present, `by` differs
-from `implemented_by` (ignoring surrounding space and Unicode case, so `ß` matches `SS`),
+from `implemented_by` (ignoring surrounding space and case: both IDs are lowercased,
+uppercased and lowercased again, so `ß`, `ẞ` and `SS` match and `ſ` matches `s`; this is
+stricter than Unicode case folding, so `ı` also matches `I`),
 `commit` pins the exact commit reviewed (a full 40- or 64-character SHA, never an
 abbreviation), `captures` or `journeys` names at least one item with an ASCII letter or digit
 (anything else, including whitespace and invisible code points such as `U+200B`, `U+3164`

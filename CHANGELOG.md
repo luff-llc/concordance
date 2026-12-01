@@ -3,8 +3,9 @@
 ## 0.4.0-dev
 
 - "Verified" is a checkable rule. A platform record counts as verified only when its
-  `verification` names a verifier other than `implemented_by` (compared with Unicode case
-  folding, so `ß` matches `SS`), pins the exact commit reviewed (`commit`, a full SHA)
+  `verification` names a verifier other than `implemented_by` (compared case-insensitively
+  through lowercase, uppercase and lowercase again, so `ß` matches `SS`; stricter than
+  Unicode case folding, so `ı` also matches `I`), pins the exact commit reviewed (`commit`, a full SHA)
   and has non-blank captures or journeys. `validate`, `gate` and `track` now reject a
   `verification` without `commit`, with an abbreviated `commit`, with neither captures
   nor journeys, or with a blank capture or journey.
