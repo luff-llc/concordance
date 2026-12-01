@@ -47,9 +47,10 @@ pub fn same_identity(a: &str, b: &str) -> bool {
     fold(a) == fold(b)
 }
 
-/// A capture key or journey that names something: not empty or only whitespace.
+/// A capture key or journey that names something: at least one letter or digit, so blank,
+/// whitespace-only and invisible labels (`U+200B`) never count as evidence.
 pub fn names_evidence(s: &str) -> bool {
-    !s.trim().is_empty()
+    s.chars().any(char::is_alphanumeric)
 }
 
 pub fn validate(value: &Value) -> Result<()> {
@@ -268,6 +269,22 @@ mod tests {
         }
         for id in ["A.b", "a.b.c", "a_b.c", "a.", "a/b.c", "a.2b", "a\\b.c"] {
             assert!(!valid_id(id));
+        }
+    }
+    #[test]
+    fn evidence_must_name_something() {
+        assert!(names_evidence("ReaderTests.swift#ReaderTests.testOpen"));
+        assert!(names_evidence("読む"));
+        for blank in [
+            "",
+            " ",
+            "\t",
+            "\u{2003}",
+            "\u{200B}",
+            "\u{2060}\u{FEFF}",
+            "-#.",
+        ] {
+            assert!(!names_evidence(blank), "{blank:?}");
         }
     }
     #[test]
