@@ -223,14 +223,15 @@ impl Target {
         {
             return fail("GitHub pull response does not contain full revision SHAs");
         }
-        let (api_root, path) = pull
-            .url
-            .rsplit_once("/repos/")
-            .ok_or("GitHub pull response has an invalid API URL")?;
-        if !path.eq_ignore_ascii_case(&format!("{}/pulls/{}", self.repository, self.number)) {
-            return fail("GitHub pull API URL does not match the requested repository and number");
-        }
-        Ok(api_root)
+        let expected_path = format!("/repos/{}/pulls/{}", self.repository, self.number);
+        let root_len = pull.url.len().saturating_sub(expected_path.len());
+        pull.url
+            .split_at_checked(root_len)
+            .filter(|(_, path)| path.eq_ignore_ascii_case(&expected_path))
+            .map(|(api_root, _)| api_root)
+            .ok_or_else(|| {
+                "GitHub pull API URL does not match the requested repository and number".into()
+            })
     }
 
     fn selected_sha<'a>(&self, pull: &'a Pull) -> Result<&'a str> {
@@ -567,6 +568,36 @@ mod tests {
             target.repository = repository.into();
             assert!(target.validate().is_err(), "{repository}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_repository_named_repos() -> Result<()> {
+        let target = Target {
+            repository: "example-org/repos".into(),
+            number: 17,
+            revision: Revision::Merge,
+        };
+        let directory = fixture("merged");
+        let snapshot = collect(target, |name, _| {
+            let page = fs::read_to_string(directory.join(name))?;
+            Ok(page
+                .replace("example-org/example-repo", "example-org/repos")
+                .into_bytes())
+        })?;
+        assert_eq!(snapshot.repository, "example-org/repos");
+        assert_eq!(
+            snapshot.issue_comments[0].issue_url,
+            "/repos/example-org/repos/issues/17"
+        );
+        assert_eq!(
+            snapshot.reviews[0].pull_request_url,
+            "/repos/example-org/repos/pulls/17"
+        );
+        assert_eq!(
+            snapshot.inline_comments[0].pull_request_url,
+            "/repos/example-org/repos/pulls/17"
+        );
         Ok(())
     }
 
