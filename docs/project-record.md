@@ -38,7 +38,8 @@ is absent, a `supersedes` that names no record of the same kind or forms a loop,
 skipped). The root itself must be a directory, and a `claims` or `checks` link must resolve to one.
 Every other entry except dotfiles must be a `.yaml` record. Each
 listed entry must be named `<id>.yaml` and hold its directory's kind; the file a link
-resolves to must too, wherever it lives.
+resolves to must too, wherever it lives, including through a linked `claims` or `checks`
+directory.
 
 Both kinds carry `record` (`claim` or `check`), `version: 1`, `repository` (where the
 commit lives) and `commit`: a full lowercase 40-character SHA-1 or 64-character SHA-256.
