@@ -162,7 +162,7 @@ fn verifier_equal_to_author_exits_non_zero() {
 fn one_line_mutations_of_a_valid_record_exit_non_zero() {
     let commit = format!("        commit: {SHA}");
     let journey = "        journeys: [ReaderTests.swift#ReaderTests.testOpen]";
-    let cases: [(&str, &str, Option<&str>, &str); 10] = [
+    let cases: [(&str, &str, Option<&str>, &str); 11] = [
         (
             "verifier-is-author",
             "        by: agy",
@@ -216,6 +216,12 @@ fn one_line_mutations_of_a_valid_record_exit_non_zero() {
             "invisible-journey",
             journey,
             Some("        journeys: [\"\u{200B}\"]"),
+            "verification evidence must not be blank",
+        ),
+        (
+            "hangul-filler-journey",
+            journey,
+            Some("        journeys: [\"\u{3164}\"]"),
             "verification evidence must not be blank",
         ),
         (

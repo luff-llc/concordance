@@ -47,10 +47,22 @@ pub fn same_identity(a: &str, b: &str) -> bool {
     fold(a) == fold(b)
 }
 
-/// A capture key or journey that names something: at least one letter or digit, so blank,
-/// whitespace-only and invisible labels (`U+200B`) never count as evidence.
+/// A capture key or journey that names something: at least one visible character. Whitespace,
+/// controls and Unicode default-ignorable code points (`U+200B`, `U+3164`, ...) are blank.
 pub fn names_evidence(s: &str) -> bool {
-    s.chars().any(char::is_alphanumeric)
+    s.chars()
+        .any(|c| !c.is_whitespace() && !c.is_control() && !default_ignorable(c))
+}
+
+/// Unicode `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt): characters that
+/// render as nothing.
+fn default_ignorable(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}'..='\u{1160}' | '\u{17B4}'..='\u{17B5}'
+        | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
+        | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
 pub fn validate(value: &Value) -> Result<()> {
@@ -275,6 +287,8 @@ mod tests {
     fn evidence_must_name_something() {
         assert!(names_evidence("ReaderTests.swift#ReaderTests.testOpen"));
         assert!(names_evidence("読む"));
+        assert!(names_evidence("▶/✓"));
+        assert!(names_evidence("-#."));
         for blank in [
             "",
             " ",
@@ -282,7 +296,9 @@ mod tests {
             "\u{2003}",
             "\u{200B}",
             "\u{2060}\u{FEFF}",
-            "-#.",
+            "\u{3164}",
+            "\u{FFA0}",
+            "\u{115F}\u{00AD}\u{E0001}",
         ] {
             assert!(!names_evidence(blank), "{blank:?}");
         }
