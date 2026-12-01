@@ -55,3 +55,7 @@ The desk looks for this branch when someone pastes a public PR. The CLI can read
 Create a `typeset-library/v1` JSON file with a `projects` array. Each row contains an `id`, `title`, `purpose` and relative `bundle` path inside that directory. Select exports specifically for this reader. Keep one separately permissioned directory and manifest per participant when their access differs.
 
 `python3 tools/typeset_library.py LIBRARY.json list` lists the selected projects. Use `brief --project ID`, `search --project ID --query WORDS` or `read --project ID --kind check --id CHECK` to continue. The `mcp` entry point exposes the same four read-only operations over stdio. The manifest is reloaded for each call. This is an offline reader of the snapshots its operator shared; Galley serves live grants, writes and inbox delivery.
+
+## Return a check without forwarding it by hand
+
+`python3 tools/typeset_return.py CHECK.yaml --project PROJECT --agent AGENT --message MESSAGE --repository OWNER/REPO` is the participant's write entry point. It requires separately configured GitHub write access and a Galley recipient identity. Publish the claim first. The command reads the addressed request, checks repository, commit, claim and coverage, snapshots the check bytes, publishes the immutable record, and returns a digest reference plus a pinned source URL through Galley. If the second service is unavailable, the first publication remains usable. Repeating the operation reconciles the same record and return. The project acceptor's decision is a separate action.

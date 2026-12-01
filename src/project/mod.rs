@@ -53,6 +53,8 @@ enum ProjectCommand {
     Restore { archive: PathBuf, destination: PathBuf },
     /// Append a claim or check to a project. Retrying identical bytes is idempotent.
     Put { directory: PathBuf, record: PathBuf },
+    /// Print a validated record as the same JSON object used by the project bundle.
+    Read { record: PathBuf },
     /// Inspect a single check against its claim and show each unit's coverage.
     Assess { claim: PathBuf, check: PathBuf },
     /// Sign an original record with a locally controlled SSH key, printing its signature.
@@ -131,6 +133,10 @@ pub fn run(args: ProjectArgs) -> Result<()> {
             println!("{}", path.display());
             Ok(())
         }
+        ProjectCommand::Read { record } => match records::load(record).map_err(problem)? {
+            records::Record::Claim(row) => emit(&row),
+            records::Record::Check(row) => emit(&row),
+        },
         ProjectCommand::Assess { claim, check } => {
             let records::Record::Claim(claim) = records::load(claim).map_err(problem)? else {
                 return Err("first path must identify a claim".into());
