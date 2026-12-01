@@ -459,13 +459,26 @@ pub(crate) fn check_platform(
             ),
         );
     }
-    if record.implemented_by.is_none() {
+    if record
+        .implemented_by
+        .as_deref()
+        .is_none_or(|by| by.trim().is_empty())
+    {
         report.error(
             "verification",
             entry,
             platform,
             "",
             "verification requires implemented_by",
+        );
+    }
+    if v.by.trim().is_empty() {
+        report.error(
+            "verification",
+            entry,
+            platform,
+            "",
+            "verification must name its verifier (by)",
         );
     }
     if record

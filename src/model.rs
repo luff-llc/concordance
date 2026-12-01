@@ -162,7 +162,14 @@ impl Platform {
         let Some(v) = &self.verification else {
             return Some("no verification record");
         };
-        match self.implemented_by.as_deref() {
+        if v.by.trim().is_empty() {
+            return Some("verifier not named");
+        }
+        match self
+            .implemented_by
+            .as_deref()
+            .filter(|by| !by.trim().is_empty())
+        {
             None => return Some("implemented_by not recorded"),
             Some(by) if crate::schema::same_identity(by, &v.by) => {
                 return Some("verifier is the implementer")

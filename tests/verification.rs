@@ -138,6 +138,8 @@ fn verifier_equal_to_author_exits_non_zero() {
     let out = f.cli("validate", &[]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("verifier must differ from implemented_by"));
+    assert!(concordance::schema::same_identity("Élodie", " élodie "));
+    assert!(!concordance::schema::same_identity("sol", "agy"));
 }
 
 /// Every one-line mutation that breaks the rule fails `validate`, and `track` reports the
@@ -146,7 +148,7 @@ fn verifier_equal_to_author_exits_non_zero() {
 fn one_line_mutations_of_a_valid_record_exit_non_zero() {
     let commit = format!("        commit: {SHA}");
     let journey = "        journeys: [ReaderTests.swift#ReaderTests.testOpen]";
-    let cases: [(&str, &str, Option<&str>, &str); 4] = [
+    let cases: [(&str, &str, Option<&str>, &str); 6] = [
         (
             "verifier-is-author",
             "        by: agy",
@@ -169,6 +171,18 @@ fn one_line_mutations_of_a_valid_record_exit_non_zero() {
             "no-implementer",
             "      implemented_by: sol",
             None,
+            "verification requires implemented_by",
+        ),
+        (
+            "blank-verifier",
+            "        by: agy",
+            Some("        by: \" \""),
+            "verification must name its verifier",
+        ),
+        (
+            "blank-implementer",
+            "      implemented_by: sol",
+            Some("      implemented_by: \" \""),
             "verification requires implemented_by",
         ),
     ];
