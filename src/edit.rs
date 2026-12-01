@@ -66,7 +66,7 @@ pub fn render(value: &Value, style: Style, trailing: &str) -> Result<String> {
     })
 }
 
-fn style_of(text: &str) -> Style {
+pub(crate) fn style_of(text: &str) -> Style {
     if text.trim_start().starts_with('[') {
         Style::Json
     } else {

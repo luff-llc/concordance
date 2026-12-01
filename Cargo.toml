@@ -8,6 +8,7 @@ rust-version = "1.89"
 repository = "https://github.com/luff-llc/concordance"
 
 [dependencies]
+similar = { version = "=2.7.0", default-features = false, features = ["text"] }
 png = "=0.17.16"
 serde = { version = "=1.0.228", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "=1.0.145", default-features = false, features = ["std", "float_roundtrip"] }

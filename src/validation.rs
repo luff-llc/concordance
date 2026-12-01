@@ -389,6 +389,41 @@ impl Catalog {
         }
     }
 
+    /// Finish validation against the already-loaded candidate, including UI contracts.
+    pub fn finish_validation(
+        self,
+        mut report: ValidationReport,
+        options: RootOptions,
+        strict: bool,
+    ) -> Result<ValidationReport> {
+        let evidence = self.validate_evidence(&options.with_env(&self));
+        report.errors.extend(evidence.errors);
+        report.unchecked.extend(evidence.unchecked);
+        if self.directory.join("tokens.yaml").exists() || self.directory.join("screens").exists() {
+            match crate::ui::UiCatalog::from_catalog(self) {
+                Ok(ui) => {
+                    report.errors.extend(ui.verification_issues());
+                    report.warnings.extend(ui.motion_token_warnings());
+                }
+                Err(error) => report.errors.push(Issue {
+                    group: "ui".into(),
+                    entry: String::new(),
+                    platform: String::new(),
+                    reference: String::new(),
+                    message: error.to_string(),
+                }),
+            }
+        }
+        report.sort();
+        if strict {
+            report = report.strict();
+        }
+        if !report.errors.is_empty() {
+            return Err(Box::new(report));
+        }
+        Ok(report)
+    }
+
     /// Validate recoverable structure and evidence together, even when some entries are invalid.
     pub fn validate(
         directory: impl AsRef<Path>,

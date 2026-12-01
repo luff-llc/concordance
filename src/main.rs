@@ -44,6 +44,22 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Preview a batch of platform record edits as one validated Git patch.
+    Propose {
+        dir: PathBuf,
+        /// TOML file containing ordered [[edit]] records.
+        proposal: PathBuf,
+        #[command(flatten)]
+        roots: Roots,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Permit rewriting non-canonical area formatting, including YAML comments.
+        #[arg(long)]
+        allow_reformat: bool,
+        /// Treat final catalog warnings as errors.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Generate the configured baseline-to-target parity report.
     Report {
         dir: PathBuf,
@@ -585,6 +601,14 @@ fn parse_root(value: &str) -> std::result::Result<(String, PathBuf), String> {
     }
 }
 impl Roots {
+    fn for_validation(self, repo: Option<PathBuf>) -> RootOptions {
+        RootOptions {
+            repo,
+            roots: self.roots.into_iter().collect(),
+            require_roots: self.require_roots,
+        }
+    }
+
     fn options(self, catalog: &Catalog) -> Result<RootOptions> {
         let options = RootOptions {
             repo: None,
@@ -705,52 +729,36 @@ fn run(cli: Cli) -> Result<()> {
                 print!("{report}");
             }
         }
+        Command::Propose {
+            dir,
+            proposal,
+            roots,
+            repo,
+            allow_reformat,
+            strict,
+        } => {
+            let (patch, report) = concordance::proposal::preview(
+                &dir,
+                &proposal,
+                allow_reformat,
+                roots.for_validation(repo),
+                strict,
+            )?;
+            eprintln!("{report}");
+            print!("{patch}");
+        }
         Command::Validate {
             dir,
             repo,
             roots,
             strict,
         } => {
-            let (catalog, mut report) = Catalog::load_collect(&dir)?;
-            // Validation accumulates missing roots per reference, rather than failing in option parsing.
-            let options = RootOptions {
-                repo,
-                roots: roots.roots.into_iter().collect(),
-                require_roots: roots.require_roots,
-            }
-            .with_env(&catalog);
-            let evidence = catalog.validate_evidence(&options);
-            report.errors.extend(evidence.errors);
-            report.unchecked.extend(evidence.unchecked);
-            if dir.join("tokens.yaml").exists() || dir.join("screens").exists() {
-                match UiCatalog::load(&dir) {
-                    Ok(ui) => {
-                        report.errors.extend(ui.verification_issues());
-                        report.warnings.extend(ui.motion_token_warnings());
-                    }
-                    Err(error) => report.errors.push(concordance::Issue {
-                        group: "ui".into(),
-                        entry: String::new(),
-                        platform: String::new(),
-                        reference: String::new(),
-                        message: error.to_string(),
-                    }),
-                }
-            }
-            report.sort();
-            if strict {
-                report = report.strict();
-            }
-            let failed = !report.errors.is_empty();
-            if failed {
-                return Err(Box::new(report));
-            }
+            let (catalog, report) = Catalog::load_collect(&dir)?;
+            let entries = catalog.entries.len();
+            let areas = catalog.area_files.len();
+            let report = catalog.finish_validation(report, roots.for_validation(repo), strict)?;
             println!("{report}");
-            println!(
-                "Valid: {} entries in {} areas.",
-                catalog.entries.len(),
-                catalog.area_files.len()
-            );
+            println!("Valid: {entries} entries in {areas} areas.");
         }
         Command::Drift {
             dir,
