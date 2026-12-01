@@ -18,6 +18,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Collect and exchange portable, revision-bound project records.
+    Project(concordance::project::ProjectArgs),
     /// Validate schema, IDs, dependency DAG, retirement records and evidence files.
     Validate {
         dir: PathBuf,
@@ -677,6 +679,7 @@ impl From<Native> for Language {
 }
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Command::Project(args) => return concordance::project::run(args),
         Command::Validate {
             dir,
             repo,

@@ -953,9 +953,20 @@ impl RecordSet {
                 }
             }
         }
-        for (id, claim) in &set.claims {
+        problems.extend(set.link_problems());
+        if problems.is_empty() {
+            Ok(set)
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// Validate relationships after combining records from several inputs.
+    pub fn link_problems(&self) -> Problems {
+        let mut problems = Vec::new();
+        for (id, claim) in &self.claims {
             if let Some(earlier) = &claim.supersedes {
-                if !set.claims.contains_key(earlier) {
+                if !self.claims.contains_key(earlier) {
                     problems.push(format!("claim {id}: supersedes unknown claim {earlier}"));
                 }
             }
@@ -963,14 +974,14 @@ impl RecordSet {
         for (kind, chains) in [
             (
                 "claim",
-                set.claims
+                self.claims
                     .iter()
                     .map(|(id, c)| (id.as_str(), c.supersedes.as_deref()))
                     .collect::<BTreeMap<_, _>>(),
             ),
             (
                 "check",
-                set.checks
+                self.checks
                     .iter()
                     .map(|(id, c)| (id.as_str(), c.supersedes.as_deref()))
                     .collect(),
@@ -988,13 +999,13 @@ impl RecordSet {
                 }
             }
         }
-        for (id, check) in &set.checks {
+        for (id, check) in &self.checks {
             if let Some(earlier) = &check.supersedes {
-                if !set.checks.contains_key(earlier) {
+                if !self.checks.contains_key(earlier) {
                     problems.push(format!("check {id}: supersedes unknown check {earlier}"));
                 }
             }
-            match set.claims.get(&check.claim) {
+            match self.claims.get(&check.claim) {
                 None => problems.push(format!("check {id}: unknown claim {}", check.claim)),
                 Some(claim) => {
                     if let Err(errors) = assess(claim, check) {
@@ -1003,12 +1014,9 @@ impl RecordSet {
                 }
             }
         }
-        if problems.is_empty() {
-            Ok(set)
-        } else {
-            Err(problems)
-        }
+        problems
     }
+
 }
 
 #[cfg(test)]

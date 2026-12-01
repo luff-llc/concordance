@@ -101,3 +101,5 @@ open standard for user-owned, end-to-end encrypted app data. Colophon keeps ever
 platform's data in agreement; Concordance keeps every platform's behaviour in agreement.
 
 Apache-2.0.
+
+[Portable Typeset projects](docs/typeset-project.md) can collect PR evidence, receive claim and check records, and export them for a browser or another operator.

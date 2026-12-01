@@ -37,6 +37,7 @@ mod evidence;
 mod generate;
 pub mod inventory;
 mod model;
+pub mod project;
 pub mod project_record;
 pub mod project_signers;
 pub mod project_github_source;
