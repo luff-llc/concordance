@@ -314,6 +314,7 @@ impl Record {
 
 /// Parse and validate one record: the bundled schema, then the rules it cannot express.
 pub fn parse(text: &str) -> Result<Record, Problems> {
+    let text = &core_scalars(text);
     let yaml: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| vec![format!("YAML: {e}")])?;
     if let Some(key) = non_string_key(&yaml) {
@@ -455,6 +456,215 @@ fn exact_integer(written: &str) -> Option<Value> {
         Err(_) if magnitude == 1 << 63 => Some(Value::from(i64::MIN)),
         Err(_) => None,
     }
+}
+
+/// `text` with each scalar that serde_yaml types differently from the YAML 1.2 Core schema
+/// respelled the way serde_yaml reads it as Core does: `01` and `!!int 0x1F` become decimal
+/// integers, `0b1` and `-0x1` become quoted strings, and floats past the f64 range become
+/// `.inf`. Text libyaml cannot parse is left for serde_yaml to report.
+fn core_scalars(text: &str) -> std::borrow::Cow<'_, str> {
+    const INT: &str = "tag:yaml.org,2002:int";
+    const FLOAT: &str = "tag:yaml.org,2002:float";
+    let Some(scalars) = yaml_scalars(text) else {
+        return text.into();
+    };
+    let mut out = String::new();
+    let mut copied = 0;
+    for scalar in scalars {
+        let Ok(value) = std::str::from_utf8(&scalar.value) else {
+            continue;
+        };
+        let flow = matches!(scalar.style, Style::Plain | Style::Quoted);
+        let respelled = match (scalar.style, scalar.tag.as_deref()) {
+            (Style::Plain, None) => core_int(value)
+                .or_else(|| {
+                    serde_only_int(value).then(|| format!("'{}'", value.replace('\'', "''")))
+                })
+                .or_else(|| infinite_float(value)),
+            (_, Some(INT)) if flow => core_int(value),
+            (_, Some(FLOAT)) if flow => infinite_float(value),
+            _ => None,
+        };
+        let Some(respelled) = respelled.filter(|r| r != value) else {
+            continue;
+        };
+        let Some(span) = text
+            .get(scalar.start..scalar.end)
+            .filter(|s| !s.contains(['\n', '\r']))
+        else {
+            continue;
+        };
+        // A Core number has no whitespace, so its spelling follows any anchor or tag.
+        let at = scalar.start + span.rfind([' ', '\t']).map_or(0, |i| i + 1);
+        out.push_str(&text[copied..at]);
+        out.push_str(&respelled);
+        copied = scalar.end;
+    }
+    if copied == 0 {
+        return text.into();
+    }
+    out.push_str(&text[copied..]);
+    out.into()
+}
+
+#[derive(Clone, Copy)]
+enum Style {
+    Plain,
+    Quoted,
+    Block,
+}
+
+struct ScalarEvent {
+    start: usize,
+    end: usize,
+    tag: Option<String>,
+    value: Vec<u8>,
+    style: Style,
+}
+
+/// Every scalar in `text` with its byte span, as libyaml (serde_yaml's parser) reads it.
+fn yaml_scalars(text: &str) -> Option<Vec<ScalarEvent>> {
+    use std::mem::MaybeUninit;
+    use unsafe_libyaml as unsafe_yaml;
+    struct Parser(Box<MaybeUninit<unsafe_yaml::yaml_parser_t>>);
+    impl Drop for Parser {
+        fn drop(&mut self) {
+            // SAFETY: only built after `yaml_parser_initialize` succeeded.
+            unsafe { unsafe_yaml::yaml_parser_delete(self.0.as_mut_ptr()) }
+        }
+    }
+    // SAFETY: the parser is initialized before use and freed once by `Parser`; it reads
+    // `text`, which outlives it; each event is read before `yaml_event_delete` frees it.
+    unsafe {
+        let mut raw = Box::new(MaybeUninit::<unsafe_yaml::yaml_parser_t>::uninit());
+        if unsafe_yaml::yaml_parser_initialize(raw.as_mut_ptr()).fail {
+            return None;
+        }
+        let mut parser = Parser(raw);
+        let p = parser.0.as_mut_ptr();
+        unsafe_yaml::yaml_parser_set_encoding(p, unsafe_yaml::YAML_UTF8_ENCODING);
+        unsafe_yaml::yaml_parser_set_input_string(p, text.as_ptr(), text.len() as u64);
+        let c_text = |ptr: *mut u8| {
+            (!ptr.is_null()).then(|| {
+                std::ffi::CStr::from_ptr(ptr.cast())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        };
+        let mut scalars = Vec::new();
+        loop {
+            let mut event = MaybeUninit::<unsafe_yaml::yaml_event_t>::uninit();
+            let e = event.as_mut_ptr();
+            if unsafe_yaml::yaml_parser_parse(p, e).fail {
+                return None;
+            }
+            let kind = (*e).type_;
+            if kind == unsafe_yaml::YAML_SCALAR_EVENT {
+                let s = (*e).data.scalar;
+                scalars.push(ScalarEvent {
+                    start: usize::try_from((*e).start_mark.index).unwrap_or(usize::MAX),
+                    end: usize::try_from((*e).end_mark.index).unwrap_or(usize::MAX),
+                    tag: c_text(s.tag),
+                    value: std::slice::from_raw_parts(s.value, s.length as usize).to_vec(),
+                    style: match s.style {
+                        unsafe_yaml::YAML_PLAIN_SCALAR_STYLE => Style::Plain,
+                        unsafe_yaml::YAML_SINGLE_QUOTED_SCALAR_STYLE
+                        | unsafe_yaml::YAML_DOUBLE_QUOTED_SCALAR_STYLE => Style::Quoted,
+                        _ => Style::Block,
+                    },
+                });
+            }
+            unsafe_yaml::yaml_event_delete(e);
+            if kind == unsafe_yaml::YAML_STREAM_END_EVENT {
+                break;
+            }
+        }
+        drop(parser);
+        Some(scalars)
+    }
+}
+
+/// The decimal spelling of a Core integer (`[-+]?[0-9]+`, `0o[0-7]+` or `0x[0-9a-fA-F]+`).
+fn core_int(value: &str) -> Option<String> {
+    let (radix, negative, digits) = if let Some(hex) = value.strip_prefix("0x") {
+        (16, false, hex)
+    } else if let Some(octal) = value.strip_prefix("0o") {
+        (8, false, octal)
+    } else {
+        match value.strip_prefix('-') {
+            Some(rest) => (10, true, rest),
+            None => (10, false, value.strip_prefix('+').unwrap_or(value)),
+        }
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    let magnitude = if radix == 10 {
+        digits.to_string()
+    } else if digits.len() > 64 {
+        // Far outside every integer field's range; the exact value cannot change a verdict.
+        format!("1{}", "0".repeat(80))
+    } else {
+        // Base 10^9 limbs, least significant first.
+        let mut limbs: Vec<u64> = vec![0];
+        for c in digits.chars() {
+            let mut carry = u64::from(c.to_digit(radix).unwrap_or(0));
+            for limb in &mut limbs {
+                let x = *limb * u64::from(radix) + carry;
+                *limb = x % 1_000_000_000;
+                carry = x / 1_000_000_000;
+            }
+            if carry > 0 {
+                limbs.push(carry);
+            }
+        }
+        let mut text = limbs.last().copied().unwrap_or(0).to_string();
+        for limb in limbs.iter().rev().skip(1) {
+            text.push_str(&format!("{limb:09}"));
+        }
+        text.trim_start_matches('0').to_string()
+    };
+    Some(match (negative, magnitude.is_empty()) {
+        (_, true) => "0".to_string(),
+        (true, false) => format!("-{magnitude}"),
+        (false, false) => magnitude,
+    })
+}
+
+/// Plain text serde_yaml reads as an integer but Core reads as a string: binary, or hex and
+/// octal with a sign.
+fn serde_only_int(value: &str) -> bool {
+    let unsigned = value.strip_prefix(['-', '+']);
+    let rest = unsigned.unwrap_or(value);
+    rest.starts_with("0b")
+        || (unsigned.is_some() && (rest.starts_with("0x") || rest.starts_with("0o")))
+}
+
+/// `.inf` or `-.inf` for a Core float spelling too large for an f64, which serde_yaml
+/// would otherwise read as a string.
+fn infinite_float(value: &str) -> Option<String> {
+    let unsigned = value.strip_prefix(['-', '+']).unwrap_or(value);
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let exponent = exponent.strip_prefix(['-', '+']).unwrap_or(exponent);
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let core = (!whole.is_empty() || !fraction.is_empty())
+        && digits(whole)
+        && digits(fraction)
+        && !exponent.is_empty()
+        && digits(exponent);
+    if !core || unsigned.parse::<f64>().is_ok_and(f64::is_finite) {
+        return None;
+    }
+    Some(
+        if value.starts_with('-') {
+            "-.inf"
+        } else {
+            ".inf"
+        }
+        .to_string(),
+    )
 }
 
 fn schema_check<T: Serialize>(record: &T, kind: &str, problems: &mut Problems) {
@@ -746,10 +956,9 @@ fn check_attribution(at: &str, a: &Attribution, problems: &mut Problems) {
             }
         }
     }
-    if a.delegator
-        .as_deref()
-        .is_some_and(|d| schema::same_record_identity(d, &a.author.id))
-    {
+    if a.delegator.as_deref().is_some_and(|d| {
+        schema::same_record_identity(d, &a.author.id) && !schema::same_record_identity(d, UNKNOWN)
+    }) {
         problems.push(format!(
             "{at}.delegator: names the author; omit it when nobody else handed the work over"
         ));
@@ -1538,7 +1747,8 @@ mod tests {
         }
         let sha256 = "ab".repeat(32);
         claim(&edit(CLAIM, SHA, &sha256));
-        let other = assess(&claim(CLAIM), &check(&edit(CHECK, SHA, &"0".repeat(40))));
+        let zeros = format!("\"{}\"", "0".repeat(40));
+        let other = assess(&claim(CLAIM), &check(&edit(CHECK, SHA, &zeros)));
         assert!(other.expect_err("other commit")[0].contains("differs from the claim"));
     }
 
@@ -1567,6 +1777,13 @@ mod tests {
             "  delegator: implementer-agent"
         ))
         .contains("delegator: names the author"));
+        let unknown = edit(
+            &edit(CHECK, "    id: checker-agent", "    id: unknown"),
+            "  delegator: example-coordinator",
+            "  delegator: Unknown",
+        );
+        let assessment = assess(&claim(CLAIM), &check(&unknown)).expect("assess");
+        assert!(!assessment.independent && !assessment.verifies);
         assert!(problems(&edit(CLAIM, "    account: implementer-bot\n", ""))
             .contains("missing required field account"));
     }
@@ -1838,7 +2055,15 @@ mod tests {
             use std::os::unix::ffi::OsStrExt;
             // Filesystems that only store UTF-8 names (APFS) refuse this name.
             let hidden = std::ffi::OsStr::from_bytes(b".hidden-\xff");
-            let _ = fs::write(root.join("claims").join(hidden), "");
+            if let Err(e) = fs::write(root.join("claims").join(hidden), "") {
+                let illegal = match std::env::consts::OS {
+                    "linux" | "android" => Some(84),
+                    "macos" | "ios" => Some(92),
+                    "freebsd" | "dragonfly" => Some(86),
+                    _ => None,
+                };
+                assert_eq!(e.raw_os_error(), illegal, "create hidden file: {e}");
+            }
         }
         assert!(RecordSet::load(&root).is_ok());
         fs::write(root.join("claims/widget.release-checks-pass.yml"), CLAIM).expect("write");
@@ -1973,6 +2198,61 @@ mod tests {
             let text = edit(CLAIM, "version: 1\n", &format!("version: {version}\n"));
             assert!(problems(&text).contains("$.version"), "{version}");
         }
+    }
+
+    #[test]
+    fn plain_scalars_take_their_yaml_core_type() {
+        let exit = |written: &str| {
+            edit(
+                CHECK,
+                "argv: [cargo, test, --locked]\n        exit_code: 0\n",
+                &format!("argv: [cargo, test, --locked]\n        exit_code: {written}\n"),
+            )
+        };
+        for zero in [
+            "00",
+            "!!int 00",
+            "!!int '00'",
+            "&zero 000",
+            "+0",
+            "-00",
+            "0x0",
+            "0o0",
+        ] {
+            assert!(parse(&exit(zero)).is_ok(), "{zero}");
+        }
+        for not_zero in ["\"00\"", "0b0", "-0x0", "!!str 00"] {
+            assert!(parse(&exit(not_zero)).is_err(), "{not_zero}");
+        }
+        assert!(parse(&edit(CLAIM, "version: 1", "version: 01")).is_ok());
+        assert!(parse(&edit(CLAIM, "version: 1", "version: !!int 0x1")).is_ok());
+        let statement = "statement: \"`cargo test --locked` exits 0.\"";
+        let huge_hex = format!("0x{}", "F".repeat(70));
+        for number in [
+            "1", "01", "+01", "-0", "0x1F", "0o17", "1e999", ".inf", "&n 01", &huge_hex,
+        ] {
+            assert!(
+                problems(&edit(CLAIM, statement, &format!("statement: {number}")))
+                    .contains("statement"),
+                "{number}"
+            );
+        }
+        for text in ["\"01\"", "!!str 01", "0b1", "-0x1", "'0b1'", "0x", "1_000"] {
+            assert!(
+                parse(&edit(CLAIM, statement, &format!("statement: {text}"))).is_ok(),
+                "{text}"
+            );
+        }
+        assert_eq!(core_int("0x1F").as_deref(), Some("31"));
+        assert_eq!(
+            core_int("0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF").as_deref(),
+            Some("87112285931760246646623899502532662132735")
+        );
+        assert_eq!(core_int("-000").as_deref(), Some("0"));
+        assert_eq!(core_int("0x"), None);
+        assert_eq!(infinite_float("-1e999").as_deref(), Some("-.inf"));
+        assert_eq!(infinite_float("1e308"), None);
+        assert!(parse("record: claim\nversion: [01\n").is_err());
     }
 
     #[test]
