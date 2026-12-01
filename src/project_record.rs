@@ -533,7 +533,11 @@ fn check_step(at: &str, step: &Step, problems: &mut Problems) {
         )),
         _ => {}
     }
-    if step.argv.first().is_some_and(|program| program.is_empty()) {
+    if step
+        .argv
+        .first()
+        .is_some_and(|program| program.trim().is_empty())
+    {
         problems.push(format!("{at}.argv[0]: empty program"));
     }
     for (field, present, allowed) in [
@@ -601,6 +605,26 @@ fn check_step(at: &str, step: &Step, problems: &mut Problems) {
 
 fn check_check(check: &Check, problems: &mut Problems) {
     check_attribution("$.attribution", &check.attribution, problems);
+    let mut environments = vec![("$.environment".to_string(), &check.environment)];
+    for (u, unit) in check.units.iter().enumerate() {
+        environments.extend(
+            unit.environment
+                .iter()
+                .map(|e| (format!("$.units[{u}].environment"), e)),
+        );
+        for (s, step) in unit.steps.iter().enumerate() {
+            environments.extend(
+                step.environment
+                    .iter()
+                    .map(|e| (format!("$.units[{u}].steps[{s}].environment"), e)),
+            );
+        }
+    }
+    for (at, environment) in environments {
+        if environment.tools.keys().any(|name| name.trim().is_empty()) {
+            problems.push(format!("{at}.tools: blank tool name"));
+        }
+    }
     if check.supersedes.as_deref() == Some(check.id.as_str()) {
         problems.push("$.supersedes: a record cannot supersede itself".into());
     }
@@ -764,7 +788,7 @@ impl RecordSet {
         for directory in ["claims", "checks"] {
             let path = root.join(directory);
             if !path.is_dir() {
-                if path.exists() {
+                if fs::symlink_metadata(&path).is_ok() {
                     problems.push(format!("{}: not a directory", path.display()));
                 }
                 continue;
@@ -783,7 +807,15 @@ impl RecordSet {
             }
             files.sort();
             for file in files {
+                let name = file
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                if name.starts_with('.') {
+                    continue;
+                }
                 if file.extension().and_then(|e| e.to_str()) != Some("yaml") {
+                    problems.push(format!("{}: not a <id>.yaml record", file.display()));
                     continue;
                 }
                 match load(&file) {
@@ -1222,6 +1254,49 @@ mod tests {
             assert!(text.contains("not a records directory"), "{text}");
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn record_set_reports_stray_entries() {
+        let root = std::env::temp_dir().join(format!("concordance-stray-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("claims")).expect("mkdir");
+        fs::write(root.join("claims/.gitkeep"), "").expect("write");
+        assert!(RecordSet::load(&root).is_ok());
+        fs::write(root.join("claims/widget.release-checks-pass.yml"), CLAIM).expect("write");
+        let text = RecordSet::load(&root).expect_err("yml").join("\n");
+        assert!(text.contains("not a <id>.yaml record"), "{text}");
+        let _ = fs::remove_dir_all(&root);
+        #[cfg(unix)]
+        for directory in ["claims", "checks"] {
+            fs::create_dir_all(&root).expect("mkdir");
+            std::os::unix::fs::symlink(root.join("missing"), root.join(directory)).expect("link");
+            let text = RecordSet::load(&root).expect_err("dangling").join("\n");
+            assert!(text.contains("not a directory"), "{text}");
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn blank_program_and_tool_names_are_rejected() {
+        assert!(problems(&edit(
+            CHECK,
+            "argv: [cargo, test, --locked]",
+            "argv: [\"   \", test]"
+        ))
+        .contains("argv[0]: empty program"));
+        assert!(check(&edit(
+            CHECK,
+            "argv: [cargo, test, --locked]",
+            "argv: [cargo, \" \"]"
+        ))
+        .units
+        .iter()
+        .any(|u| u.steps.iter().any(|s| s.argv == ["cargo", " "])));
+        assert!(
+            problems(&edit(CHECK, "    cargo: 1.99.1", "    \"  \": 1.99.1"))
+                .contains("tools: blank tool name")
+        );
     }
 
     #[cfg(unix)]
