@@ -500,10 +500,12 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
     let given = path.file_name().unwrap_or_default();
     // Names are checked as the directory lists them, not as the caller spelled them where
     // the filesystem ignores case.
+    let file_name = OsString::from(format!("{}.yaml", record.id()));
+    let expected = [file_name.as_os_str()];
     let name = if listed {
         given.to_owned()
     } else {
-        entry_name(&directory, given)
+        entry_name(&directory, given, &expected)
     };
     let entry = directory.join(&name);
     let linked = fs::symlink_metadata(&entry).is_ok_and(|m| m.file_type().is_symlink());
@@ -512,7 +514,7 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
         match (target.parent(), target.file_name()) {
             (Some(up), Some(file)) => {
                 let up = listed_dir(up);
-                let file = entry_name(&up, file);
+                let file = entry_name(&up, file, &expected);
                 up.join(file)
             }
             _ => target,
@@ -551,14 +553,21 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
     Ok(record)
 }
 
-/// The name `directory` lists for the entry spelled `given`.
-fn entry_name(directory: &Path, given: &OsStr) -> OsString {
+/// The name `directory` lists for the entry spelled `given`. Where the directory cannot be
+/// listed, the `expected` names it may stand for are tried instead, so a caller's spelling
+/// gives the same result as the stored one.
+fn entry_name(directory: &Path, given: &OsStr, expected: &[&OsStr]) -> OsString {
     let Ok(target) = fs::symlink_metadata(directory.join(given)) else {
         return given.to_owned();
     };
+    let folded = |name: &OsStr| name.to_str().map(str::to_lowercase);
     let names: Vec<OsString> = match fs::read_dir(directory) {
         Ok(entries) => entries.flatten().map(|e| e.file_name()).collect(),
-        Err(_) => return given.to_owned(),
+        Err(_) => expected
+            .iter()
+            .filter(|name| folded(name).is_some() && folded(name) == folded(given))
+            .map(|name| name.to_os_string())
+            .collect(),
     };
     pick_entry(names, given, |name| {
         fs::symlink_metadata(directory.join(name)).is_ok_and(|m| same_file(&m, &target))
@@ -575,7 +584,11 @@ fn listed_dir(dir: &Path) -> PathBuf {
         _ => Path::new("."),
     };
     match fs::canonicalize(up) {
-        Ok(up) => dir.with_file_name(entry_name(&up, name)),
+        Ok(up) => dir.with_file_name(entry_name(
+            &up,
+            name,
+            &[OsStr::new("claims"), OsStr::new("checks")],
+        )),
         Err(_) => dir.to_owned(),
     }
 }
@@ -1367,7 +1380,8 @@ mod tests {
         assert_eq!(
             entry_name(
                 &root.join("claims"),
-                OsStr::new("widget.release-checks-pass.yaml")
+                OsStr::new("widget.release-checks-pass.yaml"),
+                &[]
             ),
             "widget.release-checks-pass.yaml"
         );
@@ -1942,6 +1956,55 @@ mod tests {
         assert_eq!(exact_integer(".inf"), None);
         assert_eq!(exact_integer("0.1e-9223372036854775808"), None);
         assert_eq!(exact_integer("1e9223372036854775807"), None);
+    }
+
+    #[test]
+    fn exit_codes_are_bounded_as_the_reader_stores_them() {
+        let at = "argv: [cargo, test, --locked]\n        exit_code: 0\n";
+        let ran = |code: &str| {
+            edit(
+                CHECK,
+                at,
+                &format!(
+                    "argv: [cargo, test, --locked]\n        exit_code: {code}\n        expected_exit_code: {code}\n"
+                ),
+            )
+        };
+        assert!(parse(&ran("9223372036854775807")).is_ok());
+        assert!(parse(&ran("-9223372036854775808")).is_ok());
+        for code in ["9223372036854775808", "-9223372036854775809"] {
+            let text = problems(&ran(code));
+            assert!(text.contains("exit_code"), "{code}: {text}");
+            assert!(!text.contains("expected i64"), "{code}: {text}");
+        }
+        assert!(problems(&ran("9223372036854775808")).contains("number out of range"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_record_in_an_unlistable_directory_reads_the_same_in_any_case() {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("concordance-unlisted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("claims")).expect("mkdir");
+        let id = "widget.release-checks-pass";
+        fs::write(root.join(format!("claims/{id}.yaml")), CLAIM).expect("write");
+        fs::write(root.join("claims/wrong.yaml"), CLAIM).expect("write");
+        let search_only = fs::Permissions::from_mode(0o111);
+        fs::set_permissions(root.join("claims"), search_only).expect("chmod");
+        let listable = fs::read_dir(root.join("claims")).is_ok();
+        let exact = load(root.join(format!("claims/{id}.yaml")));
+        let wrong = load(root.join("claims/wrong.yaml"));
+        let upper = root.join(format!("claims/{}.yaml", id.to_uppercase()));
+        let folded = upper.exists().then(|| load(&upper));
+        fs::set_permissions(root.join("claims"), fs::Permissions::from_mode(0o755)).expect("chmod");
+        fs::remove_dir_all(&root).expect("cleanup");
+        assert!(exact.is_ok(), "{exact:?}");
+        assert!(wrong.is_err());
+        if let Some(folded) = folded {
+            assert!(folded.is_ok() || listable, "{folded:?}");
+        }
     }
 
     #[test]

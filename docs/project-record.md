@@ -123,7 +123,8 @@ Each step has a `method` and an `outcome` (`passed`, `failed` or `not-run`):
 
 A step with `argv` that ran records its observed `exit_code`. It passed exactly when the
 exit code equals `expected_exit_code` (default 0), so a step that checks a rejection
-records `expected_exit_code: 1`. A step with no `argv` has no exit code. A `not-run` step
+records `expected_exit_code: 1`. Both are signed 64-bit integers, and the schema states
+that range. A step with no `argv` has no exit code. A `not-run` step
 has no exit code and says why in `reason`; only `not-run` steps have a `reason`. Use `notes` for remarks on work that ran.
 
 ### Outcomes

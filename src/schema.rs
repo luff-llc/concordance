@@ -40,8 +40,6 @@ pub fn exact_commit(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Whether two IDs name the same person or agent, ignoring surrounding space and Unicode case
-/// (`ß`, `ẞ` and `SS` match; `ſ` matches `s`). It errs toward "same": `ı` matches `I`.
 /// Record text with nothing but whitespace: Unicode `White_Space` plus U+FEFF. The
 /// published pattern `[^\s\u0085\uFEFF]` gives the same set under ECMAScript `\s`.
 pub fn blank_text(s: &str) -> bool {
@@ -58,6 +56,8 @@ pub fn same_record_identity(a: &str, b: &str) -> bool {
     same_identity(a.trim_matches(record_space), b.trim_matches(record_space))
 }
 
+/// Whether two IDs name the same person or agent, ignoring surrounding space and Unicode case
+/// (`ß`, `ẞ` and `SS` match; `ſ` matches `s`). It errs toward "same": `ı` matches `I`.
 pub fn same_identity(a: &str, b: &str) -> bool {
     let fold = |s: &str| s.trim().to_lowercase().to_uppercase().to_lowercase();
     fold(a) == fold(b)
@@ -83,6 +83,14 @@ pub fn validate_document(value: &Value, document: &str) -> Result<()> {
     } else {
         fail(errors.join("\n"))
     }
+}
+
+/// An integer JSON number, exactly, so bounds near 2^63 compare without rounding.
+fn exact_int(value: &Value) -> Option<i128> {
+    value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_u64().map(i128::from))
 }
 
 /// Every violation of one `$defs` definition of a bundled document.
@@ -297,16 +305,14 @@ fn check(
             }
         }
     }
-    if let Some(number) = value.as_f64() {
-        if rule
-            .get("minimum")
-            .and_then(Value::as_f64)
-            .is_some_and(|min| number < min)
-            || rule
-                .get("maximum")
-                .and_then(Value::as_f64)
-                .is_some_and(|max| number > max)
-        {
+    if value.is_number() {
+        let compare = |bound: &Value| match (exact_int(value), exact_int(bound)) {
+            (Some(a), Some(b)) => a.partial_cmp(&b),
+            _ => value.as_f64()?.partial_cmp(&bound.as_f64()?),
+        };
+        let below = rule.get("minimum").and_then(compare) == Some(std::cmp::Ordering::Less);
+        let above = rule.get("maximum").and_then(compare) == Some(std::cmp::Ordering::Greater);
+        if below || above {
             errors.push(format!("{at}: number out of range"));
         }
     }

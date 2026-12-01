@@ -257,10 +257,14 @@
         },
         "exit_code": {
           "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807,
           "description": "Observed exit code; present exactly when argv ran."
         },
         "expected_exit_code": {
           "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807,
           "description": "The exit code that means passed; default 0."
         },
         "outcome": {
