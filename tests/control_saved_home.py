@@ -25,24 +25,67 @@ def check(origin):
     with urlopen(origin + "/controls", timeout=10) as response:
         listing = json.load(response)
     assert all(row["bindings"] == ["cli", "mcp"] for row in listing)
-    assert listing[0]["control"]["requires"] == [{"scope": "reading.saved", "access": "read"}]
+    grants = {row["id"]: row["control"]["requires"] for row in listing}
 
-    reads = []
-    for binding in ("cli", "mcp"):
-        status, output = submit(origin, "saved.list-articles", binding, {"shelf": "all"})
-        assert status == 200, (binding, status, output)
-        reply = json.loads(output)
-        assert reply["ok"] and reply["tool"] == "reading.saved__items"
-        rows = reply["result"]["value"]["value"]["rows"]
-        assert sorted(row["id"] for row in rows) == ["tawny-archived", "tawny-read", "tawny-unread"]
-        reads.append(reply)
-    assert reads[0] == reads[1], "The CLI and MCP returned different shelf data."
+    def read(action, tool, values):
+        assert grants[action] == [{"scope": "reading.saved", "access": "read"}]
+        replies = []
+        for binding in ("cli", "mcp"):
+            status, output = submit(origin, action, binding, values)
+            assert status == 200, (action, binding, status, output)
+            reply = json.loads(output)
+            assert reply["ok"] and reply["tool"] == "reading.saved__" + tool
+            replies.append(reply)
+        assert replies[0] == replies[1], f"Different CLI and MCP replies for {action}"
+        return replies[0]["result"]["value"]
+
+    shelf = read("saved.list-articles", "items", {"shelf": "all"})["value"]
+    assert sorted(row["id"] for row in shelf["rows"]) == ["tawny-archived", "tawny-read", "tawny-unread"]
+
+    item = "tawny-unread"
+    global_page = read("saved.list-highlights", "annotations", {})["value"]
+    article_page = read("saved.list-highlights", "annotations", {"item": item})["value"]
+    assert article_page["rows"] == global_page["rows"]
+    thread, = article_page["rows"]
+    assert (thread["thread"], thread["item"]) == ("tawny-highlight", item)
+    detail = read("saved.read-highlight", "annotation", {"thread": thread["thread"]})["value"]
+    head = detail["current"]
+    assert head["text"] == "Return to this."
+    anchor = head["anchor"]
+    assert anchor["quote"] == "saved passage"
+
+    values = {"id": item, "limit": "12"}
+    passage = ""
+    pages = 0
+    while True:
+        page = read("saved.read-article", "articleText", values)
+        assert page["id"] == item and page["source"] == thread["source"]
+        assert page["article"]["metadata"]["title"] == "Unread example"
+        assert page["article"]["finalURL"] == "https://reading.example/tawny-unread"
+        pages += 1
+        for part in page["passages"]:
+            assert part["id"] == anchor["passageID"]
+            if not passage:
+                assert part["sectionLevel"] == 0
+            assert part["startUTF16"] == len(passage.encode("utf-16-le")) // 2
+            passage += part["text"]
+        continuation = page["next"]
+        if continuation is None:
+            break
+        assert continuation["offset"] > int(values.get("offset", "0"))
+        assert continuation["offset"] == len(passage.encode("utf-8"))
+        values = {key: str(value) for key, value in continuation.items()}
+    assert pages > 1 and passage == "A saved passage for the reader."
+    encoded = passage.encode("utf-16-le")
+    start = 2 * anchor["startUTF16"]
+    end = start + 2 * anchor["lengthUTF16"]
+    assert encoded[start:end].decode("utf-16-le") == anchor["quote"]
 
     for binding in ("cli", "mcp"):
         status, refusal = submit(origin, "saved.mark-read", binding, {"id": "tawny-unread"})
         assert status == 422, (binding, status)
         assert any(word in refusal for word in ("notGranted", "outOfScope", "unknown tool")), refusal
-    print("Concordance returned the same three articles and both routes refused the write.")
+    print(f"CLI and MCP forms matched three articles, {pages} retained-text pages, and the anchored quote and note. Both refused the write.")
 
 
 def main():

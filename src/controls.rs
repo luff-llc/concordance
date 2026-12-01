@@ -232,7 +232,16 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let current = manifest(&Catalog::load(root.join("examples/saved-controls"))?);
         assert_eq!(current["version"], 2);
-        let read = &current["controls"][0]["control"];
+        let controls = current["controls"]
+            .as_array()
+            .ok_or("controls are an array")?;
+        let binding = |id: &str| {
+            controls
+                .iter()
+                .find(|row| row["id"] == id)
+                .map(|row| &row["control"])
+        };
+        let read = binding("saved.list-articles").ok_or("missing list control")?;
         assert_eq!(read["tool"], "reading.saved__items");
         assert_eq!(read["argv"][2], json!({"use": "tool"}));
         assert_eq!(read["stdin"], "arguments");
@@ -241,7 +250,7 @@ mod tests {
             json!([{"scope": "reading.saved", "access": "read"}])
         );
         assert_eq!(read["arguments"]["cursor"], json!({"$input": "cursor"}));
-        let write = &current["controls"][1]["control"];
+        let write = binding("saved.mark-read").ok_or("missing mark-read control")?;
         assert_eq!(
             write["arguments"]["expect"],
             json!({"$input": "state", "default": null})

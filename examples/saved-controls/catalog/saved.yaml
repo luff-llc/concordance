@@ -54,3 +54,78 @@
   platforms: {agent: {status: partial, gap: Requires an authorized Colophon member for the library}}
   acceptance:
     - {given: An unread article and its observed state revision, when: Mark it as read with write access, then: The article is completed}
+- id: saved.read-article
+  title: Read a saved article
+  summary: Read the retained text in passage order. For another page, enter the source, offset and limit from the previous result.
+  surfaces: [reader]
+  interactions: [{trigger: Open a saved article, result: Return a page of its retained text}]
+  control:
+    tool: reading.saved__articleText
+    argv: [--json, query, {use: tool}, --input, "-"]
+    stdin: arguments
+    requires: [{scope: reading.saved, access: read}]
+    inputs:
+      - {name: id, label: Article ID, type: string}
+      - {name: source, label: Continuation source ID, type: string, required: false}
+      - {name: offset, label: Continuation byte offset, type: integer, required: false}
+      - {name: limit, label: Text bytes per page (4 to 32768), type: integer, required: false}
+  states: [ready, denied, unavailable, conflict]
+  settings: []
+  data: {reads: [reading.saved], writes: []}
+  copy: []
+  accessibility: {label: Read a saved article, identifier: saved.reader, notes: []}
+  design: []
+  depends_on: [saved.list-articles]
+  impact: high
+  platforms: {agent: {status: partial, gap: Requires a synchronized retained extraction and a member with read access}}
+  acceptance:
+    - {given: An article with a retained extraction, when: Follow its continuation to the last page, then: Return every passage in reading order}
+- id: saved.list-highlights
+  title: List highlights
+  summary: Browse highlights across the library or enter an article ID to see its highlights.
+  surfaces: [highlights]
+  interactions: [{trigger: List highlights, result: Return highlight threads and a continuation cursor}]
+  control:
+    tool: reading.saved__annotations
+    argv: [--json, query, {use: tool}, --input, "-"]
+    stdin: arguments
+    requires: [{scope: reading.saved, access: read}]
+    inputs:
+      - {name: item, label: Article ID, type: string, required: false}
+      - {name: cursor, label: Page cursor, type: string, required: false}
+    arguments: {item: {$input: item}, limit: 50, cursor: {$input: cursor}}
+  states: [ready, denied, unavailable]
+  settings: []
+  data: {reads: [reading.saved], writes: []}
+  copy: []
+  accessibility: {label: List highlights, identifier: saved.highlights, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms: {agent: {status: partial, gap: Requires an approved reading member}}
+  acceptance:
+    - {given: Highlights on several articles, when: List without an article ID, then: Return live threads across the library}
+- id: saved.read-highlight
+  title: Read a highlight
+  summary: Open a thread to read its full quote, passage anchor and note. Select a revision to inspect an individual version.
+  surfaces: [highlights]
+  interactions: [{trigger: Open a highlight thread, result: Return the current revision or the heads of a conflicted thread}]
+  control:
+    tool: reading.saved__annotation
+    argv: [--json, query, {use: tool}, --input, "-"]
+    stdin: arguments
+    requires: [{scope: reading.saved, access: read}]
+    inputs:
+      - {name: thread, label: Highlight thread ID, type: string}
+      - {name: revision, label: Highlight revision ID, type: string, required: false}
+  states: [ready, denied, unavailable, conflict]
+  settings: []
+  data: {reads: [reading.saved], writes: []}
+  copy: []
+  accessibility: {label: Read a highlight, identifier: saved.highlight, notes: []}
+  design: []
+  depends_on: [saved.list-highlights]
+  impact: high
+  platforms: {agent: {status: partial, gap: Requires an approved reading member}}
+  acceptance:
+    - {given: A saved highlight and a personal note, when: Read its thread, then: Return the exact quote and note anchored to the retained passage}
