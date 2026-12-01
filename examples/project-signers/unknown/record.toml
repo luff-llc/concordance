@@ -1,0 +1,3 @@
+project = "sample-project"
+repo = "sample/pilot"
+action = "claim"

@@ -16,4 +16,4 @@
     ios: { status: implemented }
   acceptance:
     - { given: a library, when: the person acts, then: it works }
-  shared_with: ["taupe:player.skip-forward"]
+  shared_with: ["example-reader:player.skip-forward"]

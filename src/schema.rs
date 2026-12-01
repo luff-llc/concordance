@@ -40,9 +40,18 @@ pub fn exact_commit(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Whether two IDs name the same person or agent, ignoring (Unicode) case and surrounding space.
+/// Whether two IDs name the same person or agent, ignoring surrounding space and Unicode case
+/// (`ß`, `ẞ` and `SS` match; `ſ` matches `s`). It errs toward "same": `ı` matches `I`.
 pub fn same_identity(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
+    let fold = |s: &str| s.trim().to_lowercase().to_uppercase().to_lowercase();
+    fold(a) == fold(b)
+}
+
+/// A capture key or journey that names something: at least one ASCII letter or digit.
+/// Which non-ASCII code points render blank depends on the font (`U+200B`, `U+3164`,
+/// `U+2800`, `U+13441`, ...), so evidence is anchored on ASCII instead of chasing them.
+pub fn names_evidence(s: &str) -> bool {
+    s.bytes().any(|b| b.is_ascii_alphanumeric())
 }
 
 pub fn validate(value: &Value) -> Result<()> {
@@ -298,6 +307,30 @@ mod tests {
         }
         for id in ["A.b", "a.b.c", "a_b.c", "a.", "a/b.c", "a.2b", "a\\b.c"] {
             assert!(!valid_id(id));
+        }
+    }
+    #[test]
+    fn evidence_must_name_something() {
+        assert!(names_evidence("ReaderTests.swift#ReaderTests.testOpen"));
+        assert!(names_evidence("読む/a"));
+        for blank in [
+            "読む",
+            "▶/✓",
+            "-#.",
+            "",
+            " ",
+            "\t",
+            "\u{2003}",
+            "\u{200B}",
+            "\u{2060}\u{FEFF}",
+            "\u{3164}",
+            "\u{FFA0}",
+            "\u{115F}\u{00AD}\u{E0001}",
+            "\u{2800}",
+            "\u{13441}",
+            "\u{13442}",
+        ] {
+            assert!(!names_evidence(blank), "{blank:?}");
         }
     }
     #[test]

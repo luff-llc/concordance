@@ -486,20 +486,28 @@ fn validation_continues_after_unparseable_documents() {
     assert!(report.errors.iter().any(|i| i.reference == "Missing.swift"));
 }
 
-fn configure_external(fixture: &Fixture) {
+fn configure_external(fixture: &Fixture, commit: &str) {
     let config = fs::read_to_string(fixture.0.join("catalog.toml")).expect("config");
-    fs::write(fixture.0.join("catalog.toml"), format!("{config}\n[external_roots.ios]\ndescription = 'Read-only reference checkout'\ngit = 'https://example.com/reference.git'\ncommit = 'HEAD'\n")).expect("config");
+    fs::write(fixture.0.join("catalog.toml"), format!("{config}\n[external_roots.ios]\ndescription = 'Read-only reference checkout'\ngit = 'https://example.com/reference.git'\ncommit = '{commit}'\n")).expect("config");
 }
 
 #[test]
 fn external_roots_are_optional_and_explicit_roots_override_env() {
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     let fixture = Fixture::new();
     let external = Fixture::new();
-    configure_external(&fixture);
+    configure_external(&fixture, SHA);
     let output = success(fixture.cli("validate", &[]));
     assert!(output.contains("unchecked (root not supplied)"));
     assert!(output.contains("https://example.com/reference.git"));
     assert!(output.contains("CONCORDANCE_ROOT_IOS"));
+    assert!(
+        output
+            .lines()
+            .any(|line| line.contains("unchecked (root not supplied)")
+                && line.contains(&format!("commit {SHA}"))),
+        "{output}"
+    );
     assert!(!fixture
         .cli("validate", &["--require-roots"])
         .status
@@ -717,7 +725,7 @@ fn explicit_roots_preserve_symlink_containment() {
 #[test]
 fn drift_marks_missing_pins_and_roots_unchecked() {
     let fixture = Fixture::new();
-    configure_external(&fixture);
+    configure_external(&fixture, "HEAD");
     let output = success(fixture.cli("drift", &[]));
     assert!(output.contains("ios: unchecked (root not supplied)"));
     assert!(output.contains("android: unchecked (baseline commit not supplied)"));
