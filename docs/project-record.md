@@ -34,10 +34,11 @@ immutable: a record is never edited after it is published. A correction is a new
 whose `supersedes` names the one it corrects. `RecordSet::load` rejects a file whose name
 is not its ID, a record in the other kind's directory, a duplicate ID, a check whose claim
 is absent, a `supersedes` that names no record of the same kind or forms a loop, and a
-`claims` or `checks` that is not a directory. The root itself must be a directory, and a `claims` or `checks` link must resolve to one.
+`claims` or `checks` that is not a directory or cannot be read (only an absent one is
+skipped). The root itself must be a directory, and a `claims` or `checks` link must resolve to one.
 Every other entry except dotfiles must be a `.yaml` record. Each
 listed entry must be named `<id>.yaml` and hold its directory's kind; the file a link
-resolves to must too.
+resolves to must too, wherever it lives.
 
 Both kinds carry `record` (`claim` or `check`), `version: 1`, `repository` (where the
 commit lives) and `commit`: a full lowercase 40-character SHA-1 or 64-character SHA-256.
@@ -169,7 +170,7 @@ Records reference receipts that already exist and never embed them:
 
 | Kind | `ref` | Extra fields |
 | --- | --- | --- |
-| `url` | a URL with a scheme | |
+| `url` | a URL with a scheme; `http(s)` also needs a valid host | |
 | `file` | a path, optionally anchored (`path#Symbol`, `path:L10-L20`) | |
 | `catalog-verification` | the catalog directory | `entry` (stable ID), `platform` |
 | `tracker-fact` | the tracker directory | `event` (event ID in `log.jsonl`) |
