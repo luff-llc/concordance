@@ -13,7 +13,13 @@ function select(options) {
 }
 
 function editor(field) {
-  if (field.choices) return select(field.choices.map(value => [value, value]));
+  const optional = field.required === false;
+  if (field.choices || (optional && field.type === "boolean")) {
+    const values = field.choices || ["true", "false"];
+    const options = values.map(value => [value, value]);
+    if (optional) options.unshift(["", "Unspecified"]);
+    return select(options);
+  }
   const node = element("input");
   node.type = field.type === "boolean" ? "checkbox" : "text";
   if (field.type === "integer") {
@@ -21,7 +27,7 @@ function editor(field) {
     node.pattern = "-?[0-9]+";
     node.title = "Enter a whole number.";
   }
-  node.required = field.type !== "boolean";
+  node.required = !optional && field.type !== "boolean";
   return node;
 }
 
@@ -35,13 +41,20 @@ function labelled(form, text, node) {
 function render(row) {
   const section = element("section");
   section.append(element("h2", row.title), element("p", row.summary));
+  if (row.control.requires?.length) {
+    const grants = row.control.requires.map(grant => {
+      const kinds = grant.kinds?.length ? " (" + grant.kinds.join(", ") + ")" : "";
+      return grant.scope + " · " + grant.access + kinds;
+    });
+    section.append(element("p", "Access required: " + grants.join(", ")));
+  }
   if (!row.bindings.length) {
     section.append(element("p", "Start this host with the adapter for this action."));
     return section;
   }
   const form = element("form");
   const fields = row.control.inputs.map(field =>
-    [field, labelled(form, field.label, editor(field))]);
+    [field, labelled(form, field.label + (field.required === false ? " (optional)" : ""), editor(field))]);
   const binding = select(row.bindings.map(kind => [kind, kind.toUpperCase()]));
   if (row.bindings.length > 1) labelled(form, "Run using", binding);
   const run = element("button", row.title);
@@ -51,8 +64,9 @@ function render(row) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (run.disabled) return;
-    const values = Object.fromEntries(fields.map(([field, node]) =>
-      [field.name, field.type === "boolean" ? String(node.checked) : node.value]));
+    const values = Object.fromEntries(fields
+      .filter(([field, node]) => field.required !== false || node.value !== "")
+      .map(([field, node]) => [field.name, node.type === "checkbox" ? String(node.checked) : node.value]));
     run.disabled = true;
     output.textContent = "Running…";
     try {

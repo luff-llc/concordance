@@ -38,12 +38,18 @@ enum Command {
         /// Executable to receive declared CLI argument vectors.
         #[arg(long, requires = "serve")]
         cli: Option<String>,
+        /// Host-selected argument placed before the control's arguments (repeatable).
+        #[arg(long, requires = "cli", allow_hyphen_values = true)]
+        cli_arg: Vec<String>,
         /// Executable for a local stdio MCP server (requires the Python mcp v1 SDK).
         #[arg(long, requires = "serve")]
         mcp: Option<String>,
         /// Fixed startup argument for the MCP server (repeatable).
         #[arg(long, requires = "mcp", allow_hyphen_values = true)]
         mcp_arg: Vec<String>,
+        /// Forward a named environment variable to the MCP server (repeatable).
+        #[arg(long, requires = "mcp", value_name = "NAME")]
+        mcp_env: Vec<String>,
     },
     /// Generate the configured baseline-to-target parity report.
     Report {
@@ -806,12 +812,14 @@ fn run(cli: Cli) -> Result<()> {
             dir,
             serve,
             cli,
+            cli_arg,
             mcp,
             mcp_arg,
+            mcp_env,
         } => {
             let manifest = concordance::controls::manifest(&Catalog::load(dir)?);
             if serve {
-                serve_controls(&manifest, cli, mcp, mcp_arg)?;
+                serve_controls(&manifest, cli, cli_arg, mcp, mcp_arg, mcp_env)?;
             } else {
                 println!("{}", serde_json::to_string_pretty(&manifest)?);
             }
@@ -1709,8 +1717,10 @@ fn main() {
 fn serve_controls(
     manifest: &serde_json::Value,
     cli: Option<String>,
+    cli_args: Vec<String>,
     mcp: Option<String>,
     mcp_args: Vec<String>,
+    mcp_env: Vec<String>,
 ) -> Result<()> {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -1719,7 +1729,7 @@ fn serve_controls(
         return Err("--serve needs --cli or --mcp".into());
     }
     let config = serde_json::to_vec(&serde_json::json!({
-        "manifest": manifest, "cli": cli, "mcp": mcp, "mcp_args": mcp_args,
+        "manifest": manifest, "cli": cli, "cli_args": cli_args, "mcp": mcp, "mcp_args": mcp_args, "mcp_env": mcp_env,
         "html": include_str!("controls/page.html"), "script": include_str!("controls/page.js")
     }))?;
     let mut host = Command::new("python3")

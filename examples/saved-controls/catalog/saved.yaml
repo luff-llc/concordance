@@ -1,0 +1,56 @@
+- id: saved.list-articles
+  title: List saved articles
+  summary: Read a page from a shelf in your library.
+  surfaces: [library]
+  interactions: [{trigger: Choose a shelf, result: Return its articles and next cursor}]
+  control:
+    tool: reading.saved__items
+    argv: [--json, query, {use: tool}, --input, "-"]
+    stdin: arguments
+    requires: [{scope: reading.saved, access: read}]
+    inputs:
+      - {name: shelf, label: Shelf, type: string, choices: [all, unread, finished, archive]}
+      - {name: cursor, label: Page cursor, type: string, required: false}
+    arguments:
+      query: {shelf: {$input: shelf}, sort: newest, direction: descending}
+      limit: 50
+      cursor: {$input: cursor}
+  states: [ready, denied, unavailable]
+  settings: []
+  data: {reads: [reading.saved], writes: []}
+  copy: []
+  accessibility: {label: List saved articles, identifier: saved.list, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  platforms: {agent: {status: partial, gap: Requires a joined Colophon member for the library}}
+  acceptance:
+    - {given: A readable shelf with more than 50 articles, when: Request the first page, then: Return up to 50 rows and a continuation cursor}
+- id: saved.mark-read
+  title: Mark an article as read
+  summary: Move the saved article to Read using the state revision you last observed.
+  surfaces: [library]
+  interactions: [{trigger: Mark as read, result: Set the article's consumption state to completed}]
+  control:
+    tool: reading.saved__setState
+    argv: [--json, call, {use: tool}, --input, "-"]
+    stdin: arguments
+    requires: [{scope: reading.saved, access: write, kinds: [setState]}]
+    inputs:
+      - {name: id, label: Article ID, type: string}
+      - {name: state, label: Observed state revision, type: string, required: false}
+    arguments:
+      id: {$input: id}
+      expect: {$input: state, default: null}
+      consumption: completed
+  states: [ready, completed, conflict, denied]
+  settings: []
+  data: {reads: [reading.saved], writes: [reading.saved]}
+  copy: []
+  accessibility: {label: Mark as read, identifier: saved.mark-read, notes: []}
+  design: []
+  depends_on: [saved.list-articles]
+  impact: medium
+  platforms: {agent: {status: partial, gap: Requires an authorized Colophon member for the library}}
+  acceptance:
+    - {given: An unread article and its observed state revision, when: Mark it as read with write access, then: The article is completed}

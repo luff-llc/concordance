@@ -16,11 +16,13 @@ TIMEOUT = 30
 
 def arguments(control, values):
     fields = control["inputs"]
-    if not isinstance(values, dict) or values.keys() != {f["name"] for f in fields}:
+    if not isinstance(values, dict) or values.keys() - {f["name"] for f in fields}:
         raise ValueError("The submitted fields differ from this control.")
     args = {}
     for field in fields:
-        value = values[field["name"]]
+        if field["name"] not in values and not field.get("required", True):
+            continue
+        value = values.get(field["name"])
         if not isinstance(value, str) or not value or "\0" in value:
             raise ValueError(f'Enter a value for {field["label"]}.')
         if "choices" in field and value not in field["choices"]:
@@ -37,18 +39,53 @@ def arguments(control, values):
     return args
 
 
-async def run_cli(executable, template, args):
-    def scalar(value):
-        return json.dumps(value) if isinstance(value, bool) else str(value)
+def parameters(control, fields):
+    """Shape the transport-independent JSON object once for either binding."""
+    if "arguments" not in control:
+        return fields
+    missing = object()
 
-    argv = [item if isinstance(item, str) else scalar(args[item["input"]]) for item in template]
+    def resolve(value):
+        if isinstance(value, dict):
+            if "$input" in value:
+                return fields.get(value["$input"], value.get("default", missing))
+            result = {}
+            for key, template in value.items():
+                child = resolve(template)
+                if child is not missing:
+                    result[key] = child
+            return result
+        if isinstance(value, list):
+            return [resolve(item) for item in value]
+        return value
+
+    return resolve(control["arguments"])
+
+
+def command_args(control, fields):
+    argv = []
+    for item in control["argv"]:
+        if isinstance(item, str):
+            argv.append(item)
+        elif "use" in item:
+            argv.append(control["tool"])
+        else:
+            value = fields[item["input"]]
+            argv.append(json.dumps(value) if isinstance(value, bool) else str(value))
+    return argv
+
+
+async def run_cli(executable, argv, stdin=None):
     process = await asyncio.create_subprocess_exec(
-        executable, *argv, stdin=asyncio.subprocess.DEVNULL,
+        executable, *argv, stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         start_new_session=os.name == "posix",
     )
     output = bytearray()
     try:
+        if stdin is not None:
+            process.stdin.write(json.dumps(stdin, ensure_ascii=False).encode("utf-8"))
+            process.stdin.close()
         while True:
             chunk = await process.stdout.read(65536)
             if not chunk:
@@ -77,15 +114,22 @@ async def run_cli(executable, template, args):
     return message
 
 
-async def run_mcp(executable, startup, tool, args):
-    from mcp import ClientSession, StdioServerParameters
+async def run_mcp(executable, startup, environment, tool, args):
+    from mcp import ClientSession, McpError, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    params = StdioServerParameters(command=executable, args=startup)
+    params = StdioServerParameters(command=executable, args=startup, env=environment)
+    refusal = None
     async with stdio_client(params) as streams:
         async with ClientSession(*streams) as session:
-            await session.initialize()
-            result = await session.call_tool(tool, args)
+            try:
+                await session.initialize()
+                result = await session.call_tool(tool, args)
+            except McpError as error:
+                # Leave both SDK task groups normally to preserve the protocol error.
+                refusal = error
+    if refusal is not None:
+        raise ValueError(f"MCP error {refusal.error.code}: {refusal}") from refusal
     parts = [block.text if block.type == "text" else block.model_dump_json(by_alias=True)
              for block in result.content]
     if not parts and result.structuredContent is not None:
@@ -107,6 +151,11 @@ def serve(config):
             if not executable:
                 sys.exit(f'Cannot find {kind.upper()} executable: {config[kind]}')
             executables[kind] = executable
+    environment = {}
+    for name in config["mcp_env"]:
+        if name not in os.environ:
+            sys.exit(f"The requested MCP environment variable {name} is unset.")
+        environment[name] = os.environ[name]
     if "mcp" in executables:
         try:
             from mcp import ClientSession
@@ -167,14 +216,19 @@ def serve(config):
                 kind = request["binding"]
                 if kind not in bindings(control):
                     raise ValueError("This binding is unavailable.")
-                args = arguments(control, request["values"])
+                fields = arguments(control, request["values"])
+                args = parameters(control, fields)
             except (TypeError, ValueError, KeyError) as error:
                 return self.reply(400, str(error))
             if not busy.acquire(blocking=False):
                 return self.reply(409, "Another action is running.")
             try:
-                call = (run_cli(executables[kind], control["argv"], args) if kind == "cli"
-                        else run_mcp(executables[kind], config["mcp_args"], control["tool"], args))
+                if kind == "cli":
+                    argv = config["cli_args"] + command_args(control, fields)
+                    stdin = args if control.get("stdin") == "arguments" else None
+                    call = run_cli(executables[kind], argv, stdin)
+                else:
+                    call = run_mcp(executables[kind], config["mcp_args"], environment, control["tool"], args)
                 result = asyncio.run(asyncio.wait_for(call, TIMEOUT))
             except asyncio.TimeoutError:
                 return self.reply(504, f"Action timed out after {TIMEOUT} seconds.")
