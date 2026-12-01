@@ -447,20 +447,21 @@ fn check_evidence(at: &str, evidence: &[Evidence], problems: &mut Problems) {
 /// `scheme:rest` with an RFC 3986 scheme and something after it; `http` and `https`
 /// also need a host.
 fn has_scheme(url: &str) -> bool {
-    url.split_once(':').is_some_and(|(scheme, rest)| {
-        let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
-        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-            && !rest.is_empty()
-            && (!web
-                || rest
-                    .strip_prefix("//")
-                    .and_then(|r| r.split(['/', '?', '#']).next())
-                    .and_then(|authority| authority.rsplit('@').next())
-                    .is_some_and(|host| !host.is_empty() && !host.starts_with(':')))
-    })
+    !url.contains(char::is_whitespace)
+        && url.split_once(':').is_some_and(|(scheme, rest)| {
+            let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+            scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+                && !rest.is_empty()
+                && (!web
+                    || rest
+                        .strip_prefix("//")
+                        .and_then(|r| r.split(['/', '?', '#']).next())
+                        .and_then(|authority| authority.rsplit('@').next())
+                        .is_some_and(|host| !host.is_empty() && !host.starts_with(':')))
+        })
 }
 
 fn check_units(claim: &Claim, problems: &mut Problems) {
@@ -1069,6 +1070,7 @@ mod tests {
             "https://#a",
             "https://user@/a",
             "https://:443/a",
+            "https:// /log",
         ] {
             assert!(!has_scheme(invalid), "{invalid}");
         }
