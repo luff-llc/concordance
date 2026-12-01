@@ -493,7 +493,7 @@ from `implemented_by` (ignoring surrounding space and Unicode case, so `ß` matc
 `commit` pins the exact commit reviewed (a full 40- or 64-character SHA, never an
 abbreviation), `captures` or `journeys` names at least one non-blank item (one with a visible
 character; whitespace, controls and default-ignorable code points such as `U+200B` and
-`U+3164` are blank), and the record has the evidence the entry requires. Anything
+`U+3164`, and the blank Braille pattern `U+2800` are blank), and the record has the evidence the entry requires. Anything
 else is unverified, and a release carrying it is not ready (see `track`).
 
 An entry's optional `verify_requires: [capture, journey]` names that evidence. The

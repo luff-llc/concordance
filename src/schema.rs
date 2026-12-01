@@ -48,10 +48,11 @@ pub fn same_identity(a: &str, b: &str) -> bool {
 }
 
 /// A capture key or journey that names something: at least one visible character. Whitespace,
-/// controls and Unicode default-ignorable code points (`U+200B`, `U+3164`, ...) are blank.
+/// controls, Unicode default-ignorable code points (`U+200B`, `U+3164`, ...) and the blank
+/// Braille pattern (`U+2800`) are blank.
 pub fn names_evidence(s: &str) -> bool {
     s.chars()
-        .any(|c| !c.is_whitespace() && !c.is_control() && !default_ignorable(c))
+        .any(|c| !c.is_whitespace() && !c.is_control() && !default_ignorable(c) && c != '\u{2800}')
 }
 
 /// Unicode `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt): characters that
@@ -299,6 +300,7 @@ mod tests {
             "\u{3164}",
             "\u{FFA0}",
             "\u{115F}\u{00AD}\u{E0001}",
+            "\u{2800}",
         ] {
             assert!(!names_evidence(blank), "{blank:?}");
         }
