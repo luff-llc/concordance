@@ -644,13 +644,11 @@ fn check_step(at: &str, step: &Step, problems: &mut Problems) {
     }
     if let Some(journey) = &step.journey {
         let (path, _) = crate::split_anchor(journey);
-        if !schema::names_evidence(path) {
+        let named = |part: &str| part.chars().any(char::is_alphanumeric);
+        if !schema::names_evidence(journey) || !named(path) {
             problems.push(format!("{at}.journey: needs a file path"));
         }
-        if !journey
-            .split_once('#')
-            .is_some_and(|(_, test)| schema::names_evidence(test))
-        {
+        if !journey.split_once('#').is_some_and(|(_, test)| named(test)) {
             problems.push(format!(
                 "{at}.journey: needs a test name after # (path#Suite.test)"
             ));
@@ -1279,6 +1277,7 @@ mod tests {
             problems
         };
         assert!(step("tests/a.rs#Suite.method").is_empty());
+        assert!(step("tests/reader.rs#開く").is_empty());
         assert!(step("tests/a.rs#").join("\n").contains("needs a test name"));
         assert!(step("\"tests/a.rs#   \"")
             .join("\n")
