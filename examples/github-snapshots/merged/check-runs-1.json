@@ -3,6 +3,9 @@
   "check_runs": [
     {
       "id": 7001,
+      "check_suite": {
+        "id": 7101
+      },
       "head_sha": "abcdef1234567890abcdef1234567890abcdef12",
       "name": "Example tests",
       "status": "completed",

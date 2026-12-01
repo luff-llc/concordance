@@ -78,6 +78,7 @@ pub struct InlineComment {
 pub struct CheckRun {
     pub id: u64,
     pub head_sha: String,
+    pub check_suite: Option<CheckRunSuite>,
     pub name: String,
     pub status: String,
     pub conclusion: Option<String>,
@@ -87,6 +88,11 @@ pub struct CheckRun {
     pub completed_at: Option<String>,
     pub app: Option<CheckApp>,
     pub output: CheckOutput,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CheckRunSuite {
+    pub id: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -646,6 +652,21 @@ fn collect(
             "cannot establish completeness of GitHub check runs: check suite count changed from {suite_count} to {after_suite_count} during collection"
         ));
     }
+    if suite_count == 0 && !check_runs.is_empty() {
+        return fail(
+            "cannot establish completeness of GitHub check runs: found check runs but no check suites",
+        );
+    }
+    let run_suite_ids: BTreeSet<_> = check_runs
+        .iter()
+        .filter_map(|run| run.check_suite.as_ref().and_then(|suite| suite.id))
+        .collect();
+    if run_suite_ids.len() > suite_count {
+        return fail(format!(
+            "cannot establish completeness of GitHub check runs: runs reference {} distinct check suites, but the selected commit has {suite_count}",
+            run_suite_ids.len()
+        ));
+    }
 
     let after: Pull = response("pull-end.json", read("pull-end.json", &pull_path))?;
     let after_root = target.validate_pull(&after)?;
@@ -1066,6 +1087,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn zero_check_suites_require_zero_check_runs() -> Result<()> {
+        for empty_runs in [false, true] {
+            let result = merged_with(|name, _| match name {
+                "check-suites-1.json" | "check-suites-end.json" => {
+                    Some(Ok(br#"{"total_count":0,"check_suites":[]}"#.to_vec()))
+                }
+                "check-runs-1.json" if empty_runs => {
+                    Some(Ok(br#"{"total_count":0,"check_runs":[]}"#.to_vec()))
+                }
+                _ => None,
+            });
+            if empty_runs {
+                assert!(result?.check_runs.is_empty());
+            } else {
+                let error = result.expect_err("a check run must belong to a suite");
+                assert!(error
+                    .to_string()
+                    .contains("found check runs but no check suites"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bounds_distinct_run_suite_ids_by_the_suite_total() -> Result<()> {
+        for second_suite_id in [Some(7102), Some(7101), None] {
+            let result = merged_with(|name, _| {
+                (name == "check-runs-1.json").then(|| {
+                    let file = File::open(fixture("merged").join(name))?;
+                    let mut page: Value = serde_json::from_reader(file)?;
+                    let first = page["check_runs"][0].clone();
+                    let mut second = first.clone();
+                    second["id"] = Value::from(7002);
+                    second["check_suite"] = match second_suite_id {
+                        Some(id) => serde_json::json!({"id": id}),
+                        None => serde_json::json!({}),
+                    };
+                    page["total_count"] = Value::from(2);
+                    page["check_runs"] = Value::Array(vec![first, second]);
+                    Ok(serde_json::to_vec(&page)?)
+                })
+            });
+            if second_suite_id == Some(7102) {
+                let error = result.expect_err("two distinct suites cannot fit in a total of one");
+                assert!(error.to_string().contains(
+                    "runs reference 2 distinct check suites, but the selected commit has 1"
+                ));
+            } else {
+                assert_eq!(result?.check_runs.len(), 2);
+            }
+        }
+        Ok(())
     }
 
     #[test]
