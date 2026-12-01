@@ -54,6 +54,8 @@ The desk looks for this branch when someone pastes a public PR. The CLI can read
 
 ## Let a participant search a shared project
 
+For a fresh snapshot with a participant's own Galley access, use `python3 tools/typeset_desk.py PR_URL --expect SHA --project PROJECT --agent AGENT --record-branch typeset-records > participant.json`. The command asks Galley for visible exchanges, then combines them with GitHub records for the specified PR head. Open the result as a local bundle in the desk. An unavailable service or changed head yields an error before bundle output. A successful snapshot can include private request or decision text. Give it only to an intended reader.
+
 Create a `typeset-library/v1` JSON file with a `projects` array. Each row contains an `id`, `title`, `purpose` and relative `bundle` path inside that directory. Select exports specifically for this reader. Keep one separately permissioned directory and manifest per participant when their access differs.
 
 `python3 tools/typeset_library.py LIBRARY.json list` lists the selected projects. Use `brief --project ID`, `search --project ID --query WORDS` or `read --project ID --kind check --id CHECK` to continue. The `mcp` entry point exposes the same four read-only operations over stdio. The manifest is reloaded for each call. This is an offline reader of the snapshots its operator shared; Galley serves live grants, writes and inbox delivery.
