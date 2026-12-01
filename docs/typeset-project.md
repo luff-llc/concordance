@@ -4,6 +4,20 @@ A project keeps immutable YAML files in `claims/` and `checks/`. Start from the 
 
 Use `concordance project claim ID --repository REPO --revision FULL_SHA --at YYYY-MM-DD --statement TEXT --unit ID=TEXT --principal OWNER --author ACTOR --kind agent --harness HARNESS --model MODEL --source-system SYSTEM --source-account ACCOUNT` to compose a claim on stdout. Multiple `--unit` and `--source` flags are supported. `put` and `publish` are separate explicit actions.
 
+## Write down what a participant observed
+
+Use `concordance project check CHECK_ID --claim CLAIM.yaml --observations observed.yaml --at YYYY-MM-DD` with the same attribution flags as `project claim`. The participant supplies observations from their own work. The command copies the repository and revision from the claim and derives each unit’s outcome from its steps. To require a journey or capture when authoring a claim, add `--requires UNIT=journey` or `--requires UNIT=capture`. An observation file from a participant who has yet to receive access can represent that directly.
+
+```yaml
+environment:
+  os: unknown
+units:
+  - unit: fixture-replay
+    reason: The participant has not received the replay artifact.
+```
+
+An observed unit uses the record format's `steps` and `evidence` fields. For an inspection, put the source reference on the inspection step. The check can then travel through the publishing, signing or return command below. Across multiple handoffs, the observer can record coverage, elapsed time and manual transfers. [Competition metrics](typeset-metrics.md)
+
 ## Read it through another interface
 
 ```sh

@@ -24,6 +24,8 @@ pub struct ProjectArgs {
 enum ProjectCommand {
     /// Compose a revision-bound claim with named units and explicit attribution.
     Claim(authoring::ClaimArgs),
+    /// Compose a check for an existing claim using only observations the participant supplies.
+    Check(authoring::CheckArgs),
     /// Export one revision from an offline directory of claims and checks.
     Bundle {
         records: PathBuf,
@@ -99,6 +101,7 @@ fn load(path: &Path) -> Result<RecordSet> {
 pub fn run(args: ProjectArgs) -> Result<()> {
     match args.action {
         ProjectCommand::Claim(args) => authoring::claim(args),
+        ProjectCommand::Check(args) => authoring::check(args),
         ProjectCommand::Bundle { records, repository, revision, url, exchange } => {
             let source = bundle::Source::new(&repository, &revision, url)?;
             let mut bundle = bundle::Bundle::new(source);
