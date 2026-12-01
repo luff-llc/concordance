@@ -33,6 +33,7 @@ pub struct IssueComment {
     pub user: Option<Account>,
     pub body: String,
     pub html_url: String,
+    pub issue_url: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -45,6 +46,7 @@ pub struct Review {
     pub state: String,
     pub commit_id: Option<String>,
     pub html_url: String,
+    pub pull_request_url: String,
     pub submitted_at: Option<String>,
 }
 
@@ -54,6 +56,7 @@ pub struct InlineComment {
     pub user: Option<Account>,
     pub body: String,
     pub html_url: String,
+    pub pull_request_url: String,
     pub created_at: String,
     pub updated_at: String,
     pub pull_request_review_id: Option<u64>,
@@ -133,6 +136,7 @@ struct Pull {
     user: Option<Account>,
     title: String,
     body: Option<String>,
+    url: String,
     html_url: String,
     created_at: String,
     updated_at: String,
@@ -194,7 +198,7 @@ impl Target {
         Ok(())
     }
 
-    fn validate_pull(&self, pull: &Pull) -> Result<()> {
+    fn validate_pull<'a>(&self, pull: &'a Pull) -> Result<&'a str> {
         if pull.number != self.number
             || !pull
                 .base
@@ -218,7 +222,14 @@ impl Target {
         {
             return fail("GitHub pull response does not contain full revision SHAs");
         }
-        Ok(())
+        let (api_root, path) = pull
+            .url
+            .rsplit_once("/repos/")
+            .ok_or("GitHub pull response has an invalid API URL")?;
+        if !path.eq_ignore_ascii_case(&format!("{}/pulls/{}", self.repository, self.number)) {
+            return fail("GitHub pull API URL does not match the requested repository and number");
+        }
+        Ok(api_root)
     }
 
     fn selected_sha<'a>(&self, pull: &'a Pull) -> Result<&'a str> {
@@ -355,6 +366,21 @@ struct CheckPage {
     check_runs: Vec<CheckRun>,
 }
 
+fn parent_page<T>(
+    items: Vec<T>,
+    kind: &str,
+    expected_url: &str,
+    parent: impl Fn(&T) -> (u64, &str),
+) -> Result<(Vec<T>, Option<usize>)> {
+    for item in &items {
+        let (id, url) = parent(item);
+        if !url.eq_ignore_ascii_case(expected_url) {
+            return fail(format!("GitHub {kind} {id} belongs to a different parent"));
+        }
+    }
+    Ok((items, None))
+}
+
 fn collect(
     target: Target,
     mut read: impl FnMut(&str, &str) -> Result<Vec<u8>>,
@@ -362,27 +388,45 @@ fn collect(
     target.validate()?;
     let root = format!("repos/{}", target.repository);
     let pull_path = format!("{root}/pulls/{}", target.number);
+    let issue_path = format!("{root}/issues/{}", target.number);
     let pull: Pull = response("pull-start.json", read("pull-start.json", &pull_path))?;
-    target.validate_pull(&pull)?;
+    let api_root = target.validate_pull(&pull)?;
+    let pull_url = format!("{api_root}/{pull_path}");
+    let issue_url = format!("{api_root}/{issue_path}");
     let selected_sha = target.selected_sha(&pull)?.to_owned();
 
     let issue_comments = pages(
         &mut read,
         "issue-comments",
-        &format!("{root}/issues/{}/comments", target.number),
-        |batch| Ok((batch, None)),
+        &format!("{issue_path}/comments"),
+        |batch| {
+            parent_page(batch, "issue comment", &issue_url, |item: &IssueComment| {
+                (item.id, &item.issue_url)
+            })
+        },
     )?;
     let reviews = pages(
         &mut read,
         "reviews",
         &format!("{pull_path}/reviews"),
-        |batch| Ok((batch, None)),
+        |batch| {
+            parent_page(batch, "review", &pull_url, |item: &Review| {
+                (item.id, &item.pull_request_url)
+            })
+        },
     )?;
     let inline_comments = pages(
         &mut read,
         "inline-comments",
         &format!("{pull_path}/comments"),
-        |batch| Ok((batch, None)),
+        |batch| {
+            parent_page(
+                batch,
+                "inline comment",
+                &pull_url,
+                |item: &InlineComment| (item.id, &item.pull_request_url),
+            )
+        },
     )?;
     let check_runs = pages(
         &mut read,
@@ -402,8 +446,11 @@ fn collect(
     )?;
 
     let after: Pull = response("pull-end.json", read("pull-end.json", &pull_path))?;
-    target.validate_pull(&after)?;
-    if pull.id != after.id || pull.base.repo.id != after.base.repo.id {
+    let after_root = target.validate_pull(&after)?;
+    if pull.id != after.id
+        || pull.base.repo.id != after.base.repo.id
+        || !api_root.eq_ignore_ascii_case(after_root)
+    {
         return fail("GitHub pull identity changed during collection");
     }
     if pull.head.sha != after.head.sha {
@@ -614,6 +661,45 @@ mod tests {
             .to_string()
             .contains("failed to fetch issue-comments-1.json"));
         Ok(())
+    }
+
+    #[test]
+    fn rejects_comments_and_reviews_with_a_different_parent() {
+        for (file, field, url, kind) in [
+            (
+                "issue-comments-1.json",
+                "issue_url",
+                "/repos/example-org/example-repo/issues/18",
+                "issue comment",
+            ),
+            (
+                "reviews-1.json",
+                "pull_request_url",
+                "/repos/example-org/another-repo/pulls/17",
+                "review",
+            ),
+            (
+                "inline-comments-1.json",
+                "pull_request_url",
+                "/repos/example-org/example-repo/pulls/17?other",
+                "inline comment",
+            ),
+        ] {
+            let error = merged_with(|name, _| {
+                (name == file).then(|| {
+                    let file = File::open(fixture("merged").join(name))?;
+                    let mut page: Value = serde_json::from_reader(file)?;
+                    page[0][field] = Value::String(url.into());
+                    Ok(serde_json::to_vec(&page)?)
+                })
+            })
+            .expect_err("foreign parents must be rejected");
+            let error = error.to_string();
+            assert!(
+                error.contains(kind) && error.contains("belongs to a different parent"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

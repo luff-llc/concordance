@@ -1,6 +1,7 @@
 [
   {
     "id": 6001,
+    "pull_request_url": "/repos/example-org/example-repo/pulls/17",
     "user": {
       "id": 1002,
       "login": "example-reviewer"

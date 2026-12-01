@@ -1,6 +1,7 @@
 [
   {
     "id": 4001,
+    "issue_url": "/repos/example-org/example-repo/issues/17",
     "user": {
       "id": 1001,
       "login": "example-author"
