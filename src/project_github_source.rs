@@ -462,17 +462,45 @@ struct CheckPage {
 }
 
 #[derive(Deserialize)]
-struct CheckSuiteCount {
+struct CheckSuitePage {
     total_count: usize,
+    check_suites: Vec<CheckSuite>,
 }
 
-fn check_suite_count(read: &mut Reader<'_>, name: &str, endpoint: &str) -> Result<usize> {
-    let page: CheckSuiteCount = response(name, read(name, endpoint))?;
+#[derive(Deserialize)]
+struct CheckSuite {
+    head_sha: String,
+}
+
+fn check_suite_count(
+    read: &mut Reader<'_>,
+    name: &str,
+    endpoint: &str,
+    selected_sha: &str,
+) -> Result<usize> {
+    let page: CheckSuitePage = response(name, read(name, endpoint))?;
     if page.total_count > MAX_CHECK_SUITES {
         return fail(format!(
             "cannot establish completeness of GitHub check runs: the selected commit has {} check suites (limit {MAX_CHECK_SUITES})",
             page.total_count
         ));
+    }
+    if page.total_count > 0 && page.check_suites.is_empty() {
+        return fail(format!(
+            "GitHub {name} has a positive check suite count but no rows"
+        ));
+    }
+    for suite in page.check_suites {
+        if !exact_commit(&suite.head_sha) {
+            return fail(format!(
+                "GitHub {name} check suite head SHA is not a full revision SHA"
+            ));
+        }
+        if !suite.head_sha.eq_ignore_ascii_case(selected_sha) {
+            return fail(format!(
+                "GitHub {name} check suite head SHA does not match the selected commit"
+            ));
+        }
     }
     Ok(page.total_count)
 }
@@ -580,7 +608,12 @@ fn collect(
     )?;
     let check_root = format!("{root}/commits/{}", selected_sha.to_ascii_lowercase());
     let suites_endpoint = format!("{check_root}/check-suites?per_page=1");
-    let suite_count = check_suite_count(&mut read, "check-suites-1.json", &suites_endpoint)?;
+    let suite_count = check_suite_count(
+        &mut read,
+        "check-suites-1.json",
+        &suites_endpoint,
+        &selected_sha,
+    )?;
     let check_runs = pages(
         &mut read,
         "check-runs",
@@ -599,8 +632,12 @@ fn collect(
             Ok((page.check_runs, Some(page.total_count)))
         },
     )?;
-    let after_suite_count =
-        check_suite_count(&mut read, "check-suites-end.json", &suites_endpoint)?;
+    let after_suite_count = check_suite_count(
+        &mut read,
+        "check-suites-end.json",
+        &suites_endpoint,
+        &selected_sha,
+    )?;
     if suite_count != after_suite_count {
         return fail(format!(
             "cannot establish completeness of GitHub check runs: check suite count changed from {suite_count} to {after_suite_count} during collection"
@@ -962,6 +999,43 @@ mod tests {
             .expect_err("changed suite counts cannot establish completeness");
             assert!(error.to_string().contains("cannot establish completeness"));
             assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_or_wrong_revision_check_suite_rows() {
+        let cases = [
+            (
+                serde_json::json!([{"head_sha": "1234567890abcdef1234567890abcdef12345678"}]),
+                "check suite head SHA does not match the selected commit",
+            ),
+            (
+                serde_json::json!([{"head_sha": "abcdef1"}]),
+                "check suite head SHA is not a full revision SHA",
+            ),
+            (serde_json::json!(true), "expected a sequence"),
+            (
+                serde_json::json!([]),
+                "positive check suite count but no rows",
+            ),
+        ];
+        for name_with_bad_page in ["check-suites-1.json", "check-suites-end.json"] {
+            for (rows, reason) in &cases {
+                let error = merged_with(|name, _| {
+                    (name == name_with_bad_page).then(|| {
+                        Ok(serde_json::to_vec(&serde_json::json!({
+                            "total_count": 1,
+                            "check_suites": rows
+                        }))?)
+                    })
+                })
+                .expect_err("invalid suite pages must not establish completeness");
+                let message = error.to_string();
+                assert!(
+                    message.contains(name_with_bad_page) && message.contains(reason),
+                    "{message}"
+                );
+            }
         }
     }
 
