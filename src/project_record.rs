@@ -457,7 +457,9 @@ fn has_scheme(url: &str) -> bool {
             && (!web
                 || rest
                     .strip_prefix("//")
-                    .is_some_and(|r| !r.is_empty() && !r.starts_with('/')))
+                    .and_then(|r| r.split(['/', '?', '#']).next())
+                    .and_then(|authority| authority.rsplit('@').next())
+                    .is_some_and(|host| !host.is_empty() && !host.starts_with(':')))
     })
 }
 
@@ -1026,6 +1028,7 @@ mod tests {
     fn url_references_have_a_scheme() {
         for valid in [
             "https://example.org/a",
+            "http://user@example.org:8080?q",
             "mailto:team@example.org",
             "urn:example:a",
         ] {
@@ -1038,6 +1041,10 @@ mod tests {
             "https:",
             "https:/example.org",
             "https:///a",
+            "https://?download=1",
+            "https://#a",
+            "https://user@/a",
+            "https://:443/a",
         ] {
             assert!(!has_scheme(invalid), "{invalid}");
         }
