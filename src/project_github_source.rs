@@ -173,21 +173,29 @@ struct Target {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct HttpOrigin<'a> {
-    scheme: &'static str,
-    host: &'a str,
-    port: u16,
+enum HttpHost<'a> {
+    Name(&'a str),
+    Ipv6(Ipv6Addr),
 }
 
-impl PartialEq for HttpOrigin<'_> {
+impl PartialEq for HttpHost<'_> {
     fn eq(&self, other: &Self) -> bool {
-        self.scheme == other.scheme
-            && self.host.eq_ignore_ascii_case(other.host)
-            && self.port == other.port
+        match (self, other) {
+            (Self::Name(left), Self::Name(right)) => left.eq_ignore_ascii_case(right),
+            (Self::Ipv6(left), Self::Ipv6(right)) => left == right,
+            _ => false,
+        }
     }
 }
 
-impl Eq for HttpOrigin<'_> {}
+impl Eq for HttpHost<'_> {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HttpOrigin<'a> {
+    scheme: &'static str,
+    host: HttpHost<'a>,
+    port: u16,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ApiUrl<'a> {
@@ -220,14 +228,14 @@ impl<'a> ApiUrl<'a> {
         };
         let (authority, path) = rest.split_at(rest.find('/')?);
         let (host, port) = if let Some(ipv6) = authority.strip_prefix('[') {
-            let (host, tail) = ipv6.split_once(']')?;
-            host.parse::<Ipv6Addr>().ok()?;
+            let (address, tail) = ipv6.split_once(']')?;
+            let host = HttpHost::Ipv6(address.parse().ok()?);
             let port = if tail.is_empty() {
                 None
             } else {
                 Some(tail.strip_prefix(':')?)
             };
-            (&authority[..host.len() + 2], port)
+            (host, port)
         } else {
             let (host, port) = authority
                 .split_once(':')
@@ -239,7 +247,7 @@ impl<'a> ApiUrl<'a> {
             {
                 return None;
             }
-            (host, port)
+            (HttpHost::Name(host), port)
         };
         let port = match port {
             Some(port) if port.bytes().all(|b| b.is_ascii_digit()) => port.parse().ok()?,
@@ -943,6 +951,19 @@ mod tests {
             })?;
             assert_eq!(snapshot.pull_id, 2001);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_equivalent_ipv6_origin_spellings() -> Result<()> {
+        let snapshot = merged_with_api_roots(|name| {
+            if name == "pull-start.json" {
+                "https://[2001:db8::1]/api/v3"
+            } else {
+                "https://[2001:0db8:0000:0000:0000:0000:0000:0001]/api/v3"
+            }
+        })?;
+        assert_eq!(snapshot.pull_id, 2001);
         Ok(())
     }
 
