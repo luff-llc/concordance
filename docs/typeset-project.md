@@ -49,3 +49,9 @@ An office file uses `format: typeset-office/v1`, `repository`, `revision` and a 
 The repository owner can provision a separate `typeset-records` branch with its usual write policy. A contributor who has repository write access can use `concordance project publish claims/CLAIM.yaml --repository OWNER/REPO --branch typeset-records`, then publish the check the same way. This command performs a GitHub write only when invoked. It creates one JSON file at `revisions/<subject SHA>/records/<id>.json` and returns its storage commit. It checks that the subject exists, refuses to replace a different record, and can recover an identical prior publication after a lost response. Detached signatures over original YAML travel separately through the record archive.
 
 The desk looks for this branch when someone pastes a public PR. The CLI can read the same records with `project github OWNER/REPO NUMBER --revision head --record-branch typeset-records`. Both pin the storage commit before listing its records. This is one route for a second participant to deposit a result without altering the reviewed revision or manually rebuilding a shared JSON file.
+
+## Let a participant search a shared project
+
+Create a `typeset-library/v1` JSON file with a `projects` array. Each row contains an `id`, `title`, `purpose` and relative `bundle` path inside that directory. Select exports specifically for this reader. Keep one separately permissioned directory and manifest per participant when their access differs.
+
+`python3 tools/typeset_library.py LIBRARY.json list` lists the selected projects. Use `brief --project ID`, `search --project ID --query WORDS` or `read --project ID --kind check --id CHECK` to continue. The `mcp` entry point exposes the same four read-only operations over stdio. The manifest is reloaded for each call. This is an offline reader of the snapshots its operator shared; Galley serves live grants, writes and inbox delivery.
