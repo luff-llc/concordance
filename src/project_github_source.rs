@@ -466,6 +466,17 @@ struct CheckSuiteCount {
     total_count: usize,
 }
 
+fn check_suite_count(read: &mut Reader<'_>, name: &str, endpoint: &str) -> Result<usize> {
+    let page: CheckSuiteCount = response(name, read(name, endpoint))?;
+    if page.total_count > MAX_CHECK_SUITES {
+        return fail(format!(
+            "cannot establish completeness of GitHub check runs: the selected commit has {} check suites (limit {MAX_CHECK_SUITES})",
+            page.total_count
+        ));
+    }
+    Ok(page.total_count)
+}
+
 fn parent_page<T>(
     items: Vec<T>,
     kind: &str,
@@ -568,19 +579,8 @@ fn collect(
         },
     )?;
     let check_root = format!("{root}/commits/{}", selected_sha.to_ascii_lowercase());
-    let suite_count: CheckSuiteCount = response(
-        "check-suites-1.json",
-        read(
-            "check-suites-1.json",
-            &format!("{check_root}/check-suites?per_page=1"),
-        ),
-    )?;
-    if suite_count.total_count > MAX_CHECK_SUITES {
-        return fail(format!(
-            "cannot establish completeness of GitHub check runs: the selected commit has {} check suites (limit {MAX_CHECK_SUITES})",
-            suite_count.total_count
-        ));
-    }
+    let suites_endpoint = format!("{check_root}/check-suites?per_page=1");
+    let suite_count = check_suite_count(&mut read, "check-suites-1.json", &suites_endpoint)?;
     let check_runs = pages(
         &mut read,
         "check-runs",
@@ -599,6 +599,13 @@ fn collect(
             Ok((page.check_runs, Some(page.total_count)))
         },
     )?;
+    let after_suite_count =
+        check_suite_count(&mut read, "check-suites-end.json", &suites_endpoint)?;
+    if suite_count != after_suite_count {
+        return fail(format!(
+            "cannot establish completeness of GitHub check runs: check suite count changed from {suite_count} to {after_suite_count} during collection"
+        ));
+    }
 
     let after: Pull = response("pull-end.json", read("pull-end.json", &pull_path))?;
     let after_root = target.validate_pull(&after)?;
@@ -905,12 +912,12 @@ mod tests {
                 if name == "check-runs-1.json" {
                     read_runs = true;
                 }
-                (name == "check-suites-1.json").then(|| {
+                matches!(name, "check-suites-1.json" | "check-suites-end.json").then(|| {
                     assert_eq!(
                         endpoint,
                         "repos/example-org/example-repo/commits/abcdef1234567890abcdef1234567890abcdef12/check-suites?per_page=1"
                     );
-                    Ok(serde_json::to_vec(&serde_json::json!({"total_count": count}))?)
+                    check_suites_with_count(count)
                 })
             });
             if count == 1_000 {
@@ -924,6 +931,38 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    fn check_suites_with_count(count: usize) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&serde_json::json!({
+            "total_count": count,
+            "check_suites": [{"head_sha": "ABCDEF1234567890ABCDEF1234567890ABCDEF12"}]
+        }))?)
+    }
+
+    #[test]
+    fn rejects_check_suite_counts_that_change_during_collection() {
+        for (after_count, reason) in [
+            (1_001, "1001 check suites"),
+            (999, "check suite count changed from 1000 to 999"),
+        ] {
+            let mut read_runs = false;
+            let error = merged_with(|name, _| match name {
+                "check-suites-1.json" => Some(check_suites_with_count(1_000)),
+                "check-suites-end.json" => {
+                    assert!(read_runs, "recount must occur after reading the check runs");
+                    Some(check_suites_with_count(after_count))
+                }
+                "check-runs-1.json" => {
+                    read_runs = true;
+                    None
+                }
+                _ => None,
+            })
+            .expect_err("changed suite counts cannot establish completeness");
+            assert!(error.to_string().contains("cannot establish completeness"));
+            assert!(error.to_string().contains(reason), "{error}");
+        }
     }
 
     #[test]

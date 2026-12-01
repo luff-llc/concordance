@@ -35,12 +35,13 @@ To replay saved response bodies, create a directory with these files:
 | `issue-comments-N.json` | Issue comment array |
 | `reviews-N.json` | Pull request review array |
 | `inline-comments-N.json` | Pull request review comment array |
-| `check-suites-1.json` | Check suites response for the selected commit (`per_page=1`); the adapter reads `total_count` |
+| `check-suites-1.json`, `check-suites-end.json` | Check suites responses for the selected commit (`per_page=1`), taken before and after fetching check runs |
 | `check-runs-N.json` | Check runs response for the selected commit (`filter=all`) |
 
 GitHub returns runs from only the 1,000 most recent check suites on a commit.
-The adapter reads the check suite count before fetching runs and rejects a
-snapshot if the count exceeds 1,000, because it cannot establish completeness.
+The adapter reads the check suite count before and after fetching runs. It
+rejects the snapshot if either count exceeds 1,000 or if the counts differ,
+because it cannot establish completeness.
 
 For the paginated collections, start `N` at 1 and request `per_page=100`, up to
 ten pages per collection. An array collection ends with a page of fewer than
