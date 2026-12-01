@@ -473,8 +473,12 @@ fn check_step(at: &str, step: &Step, problems: &mut Problems) {
         }
     }
     if let Some(journey) = &step.journey {
-        if crate::split_anchor(journey).0.is_empty() {
+        let (path, anchor) = crate::split_anchor(journey);
+        if path.is_empty() {
             problems.push(format!("{at}.journey: needs a file path"));
+        }
+        if journey.contains('#') && anchor.is_none() {
+            problems.push(format!("{at}.journey: names no test after #"));
         }
     }
     if step.argv.is_empty() && (step.exit_code.is_some() || step.expected_exit_code.is_some()) {
@@ -966,6 +970,21 @@ mod tests {
         let text = load(&relative).expect_err("misplaced check").join("\n");
         assert!(text.contains("belongs in checks/"), "{text}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn journey_anchors_name_a_test() {
+        let step = |journey: &str| -> Problems {
+            let step: Step = serde_yaml::from_str(&format!(
+                "method: journey\njourney: {journey}\noutcome: passed\nevidence: [{{kind: file, ref: log.txt}}]\n"
+            ))
+            .expect("step");
+            let mut problems = Vec::new();
+            check_step("$", &step, &mut problems);
+            problems
+        };
+        assert!(step("tests/a.rs#Suite.method").is_empty());
+        assert!(step("tests/a.rs#").join("\n").contains("names no test"));
     }
 
     #[test]
