@@ -2,6 +2,7 @@
 
 use crate::{fail, Result};
 use serde::{de::DeserializeOwned, Deserialize};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
@@ -320,9 +321,11 @@ fn pages<T, P: DeserializeOwned>(
     read: &mut Reader<'_>,
     name: &str,
     endpoint: &str,
+    source_id: impl Fn(&T) -> u64,
     mut unpack: impl FnMut(P) -> Result<(Vec<T>, Option<usize>)>,
 ) -> Result<Vec<T>> {
     let mut items = Vec::new();
+    let mut seen = BTreeSet::new();
     let mut expected = None;
     let separator = if endpoint.contains('?') { '&' } else { '?' };
     for page in 1..=MAX_PAGES {
@@ -341,6 +344,12 @@ fn pages<T, P: DeserializeOwned>(
                 return fail(format!(
                     "GitHub {name} total_count changed during collection"
                 ));
+            }
+        }
+        for item in &batch {
+            let id = source_id(item);
+            if !seen.insert(id) {
+                return fail(format!("GitHub {name} returned duplicate source ID {id}"));
             }
         }
         items.extend(batch);
@@ -399,6 +408,7 @@ fn collect(
         &mut read,
         "issue-comments",
         &format!("{issue_path}/comments"),
+        |item: &IssueComment| item.id,
         |batch| {
             parent_page(batch, "issue comment", &issue_url, |item: &IssueComment| {
                 (item.id, &item.issue_url)
@@ -409,6 +419,7 @@ fn collect(
         &mut read,
         "reviews",
         &format!("{pull_path}/reviews"),
+        |item: &Review| item.id,
         |batch| {
             parent_page(batch, "review", &pull_url, |item: &Review| {
                 (item.id, &item.pull_request_url)
@@ -419,6 +430,7 @@ fn collect(
         &mut read,
         "inline-comments",
         &format!("{pull_path}/comments"),
+        |item: &InlineComment| item.id,
         |batch| {
             parent_page(
                 batch,
@@ -432,6 +444,7 @@ fn collect(
         &mut read,
         "check-runs",
         &format!("{root}/commits/{selected_sha}/check-runs?filter=all"),
+        |item: &CheckRun| item.id,
         |page: CheckPage| {
             for run in &page.check_runs {
                 if run.head_sha != selected_sha {
@@ -612,14 +625,16 @@ mod tests {
     #[test]
     fn pagination_stops_at_bound_and_rejects_truncation() -> Result<()> {
         let mut requests = Vec::new();
-        let page = serde_json::to_vec(&vec![1_u64; PAGE_SIZE])?;
         let error = pages(
             &mut |_, url| {
+                let first_id = (requests.len() * PAGE_SIZE) as u64;
                 requests.push(url.to_owned());
-                Ok(page.clone())
+                let ids: Vec<_> = (first_id..first_id + PAGE_SIZE as u64).collect();
+                Ok(serde_json::to_vec(&ids)?)
             },
             "items",
             "items",
+            |item| *item,
             |batch: Vec<u64>| Ok((batch, None)),
         )
         .expect_err("a full last page does not prove the collection ended");
@@ -627,6 +642,41 @@ mod tests {
         assert_eq!(requests.len(), MAX_PAGES);
         assert_eq!(requests[0], "items?per_page=100&page=1");
         assert_eq!(requests[MAX_PAGES - 1], "items?per_page=100&page=10");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_a_repeated_check_run_instead_of_counting_it_toward_total() -> Result<()> {
+        let file = File::open(fixture("merged").join("check-runs-1.json"))?;
+        let page: Value = serde_json::from_reader(file)?;
+        let mut requests = Vec::new();
+        let error = merged_with(|name, _| {
+            let ids = match name {
+                "check-runs-1.json" => 7001..7101,
+                "check-runs-2.json" => 7100..7101,
+                _ => return None,
+            };
+            requests.push(name.to_owned());
+            let runs: Vec<_> = ids
+                .map(|id| {
+                    let mut run = page["check_runs"][0].clone();
+                    run["id"] = Value::from(id);
+                    run
+                })
+                .collect();
+            Some(
+                serde_json::to_vec(&serde_json::json!({
+                    "total_count": 101,
+                    "check_runs": runs
+                }))
+                .map_err(Into::into),
+            )
+        })
+        .expect_err("101 rows do not make 101 distinct check runs");
+        assert_eq!(requests, ["check-runs-1.json", "check-runs-2.json"]);
+        assert!(error
+            .to_string()
+            .contains("check-runs returned duplicate source ID 7100"));
         Ok(())
     }
 
