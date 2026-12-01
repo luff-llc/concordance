@@ -853,18 +853,17 @@ pub struct Baseline {
 mod tests {
     use super::*;
     #[test]
-    fn detail_requires_a_named_journey() {
+    fn detail_requires_a_named_journey() -> Result<(), serde_yaml::Error> {
         let record: Platform = serde_yaml::from_str(
             "status: implemented\nimplemented_by: sol\nverification:\n  by: agy\n  at: 2026-11-20\n  commit: 0123456789abcdef0123456789abcdef01234567\n  captures: [reader.ready]\n  journeys: [\" \"]\n",
-        )
-        .unwrap();
+        )?;
         let detail: Detail =
-            serde_yaml::from_str("id: page-turn\nkind: motion\nspec:\n  text: Pages slide.\n")
-                .unwrap();
+            serde_yaml::from_str("id: page-turn\nkind: motion\nspec:\n  text: Pages slide.\n")?;
         assert!(record.unverified_reason().is_none());
         assert_eq!(
             detail.unverified_reason(&record).as_deref(),
             Some("verification lacks a required journey (verify_requires)")
         );
+        Ok(())
     }
 }
