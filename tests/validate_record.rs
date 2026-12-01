@@ -27,9 +27,7 @@ fn a_record_under_a_non_unicode_directory_is_validated() {
             "freebsd" | "dragonfly" => Some(86),
             _ => None,
         };
-        if illegal.is_some() {
-            assert_eq!(e.raw_os_error(), illegal, "create {}: {e}", odd.display());
-        }
+        assert_eq!(e.raw_os_error(), illegal, "create {}: {e}", odd.display());
         return;
     }
     let claims = odd.join("claims");

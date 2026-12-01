@@ -416,10 +416,11 @@ fn exact_integer(written: &str) -> Option<Value> {
         Some(rest) => (true, rest),
         None => (false, written.strip_prefix('+').unwrap_or(written)),
     };
-    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
-        None => (unsigned, 0),
-    };
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let exponent_digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+    if exponent_digits.is_empty() || !exponent_digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     if (whole.is_empty() && fraction.is_empty())
         || !whole
@@ -435,6 +436,7 @@ fn exact_integer(written: &str) -> Option<Value> {
     if digits.is_empty() {
         return Some(Value::from(0u64));
     }
+    let exponent = exponent.parse::<i64>().ok()?;
     // digits × 10^scale, where scale counts the zeros after the digits.
     let point =
         (i64::try_from(whole.len()).ok()? - i64::try_from(leading).ok()?).checked_add(exponent)?;
@@ -1998,6 +2000,17 @@ mod tests {
         assert_eq!(exact_integer("18446744073709551616.0"), None);
         assert_eq!(exact_integer(".inf"), None);
         assert_eq!(exact_integer("0.1e-9223372036854775808"), None);
+        for zero in [
+            "0.0e+9223372036854775807",
+            "0.0e+9223372036854775808",
+            "-0.0e-9223372036854775809",
+            "0e99999999999999999999999",
+        ] {
+            assert_eq!(exact_integer(zero), Some(Value::from(0u64)), "{zero}");
+        }
+        for bad in ["0.0e", "0.0e+", "0.0e1.5", "0.0e+-1"] {
+            assert_eq!(exact_integer(bad), None, "{bad}");
+        }
         assert_eq!(exact_integer("1e9223372036854775807"), None);
     }
 
@@ -2015,6 +2028,9 @@ mod tests {
         };
         assert!(parse(&ran("9223372036854775807")).is_ok());
         assert!(parse(&ran("-9223372036854775808")).is_ok());
+        for zero in ["0.0e+9223372036854775808", "0.0e-9223372036854775809"] {
+            assert!(parse(&ran(zero)).is_ok(), "{zero}");
+        }
         for code in ["9223372036854775808", "-9223372036854775809"] {
             let text = problems(&ran(code));
             assert!(text.contains("exit_code"), "{code}: {text}");
