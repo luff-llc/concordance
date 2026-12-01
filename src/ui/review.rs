@@ -395,6 +395,12 @@ impl UiCatalog {
                     missing.push("record implemented_by first".into());
                 }
                 if let Some(v) = &proposal.verification {
+                    if record
+                        .and_then(|r| r.implemented_by.as_deref())
+                        .is_some_and(|by| schema::same_identity(by, &v.by))
+                    {
+                        missing.push("review by someone other than implemented_by".into());
+                    }
                     if !v.commit.as_deref().is_some_and(schema::exact_commit) {
                         missing.push("pin the reviewed commit (full SHA in review.json)".into());
                     }
