@@ -499,13 +499,8 @@ fn check_evidence(at: &str, evidence: &[Evidence], problems: &mut Problems) {
 
 const HOST: &str = "an http(s) url needs a valid host";
 
-/// `scheme:rest` with an RFC 3986 scheme and something after it; `http` and `https`
-/// also need a host.
-fn has_scheme(url: &str) -> bool {
-    url_problem(url).is_none()
-}
-
-/// What is wrong with a url reference, if anything.
+/// What is wrong with a url reference: it needs an RFC 3986 scheme and something after
+/// it, and `http` and `https` also need a valid host.
 fn url_problem(url: &str) -> Option<&'static str> {
     if url.contains(char::is_whitespace) {
         return Some("a url reference cannot contain whitespace");
@@ -1283,7 +1278,7 @@ mod tests {
             "mailto:team@example.org",
             "urn:example:a",
         ] {
-            assert!(has_scheme(valid), "{valid}");
+            assert!(url_problem(valid).is_none(), "{valid}");
         }
         assert_eq!(url_problem("https://[]/log"), Some(HOST));
         assert_eq!(
@@ -1319,7 +1314,7 @@ mod tests {
             "https://exa<mple.org/a",
             "https://example.org:80a/a",
         ] {
-            assert!(!has_scheme(invalid), "{invalid}");
+            assert!(url_problem(invalid).is_some(), "{invalid}");
         }
     }
 
