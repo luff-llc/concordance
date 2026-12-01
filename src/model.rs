@@ -332,8 +332,8 @@ impl Detail {
             .verification_requirements()
             .into_iter()
             .filter_map(|r| match r {
-                VerifyEvidence::Capture if v.captures.is_empty() => Some("capture"),
-                VerifyEvidence::Journey if v.journeys.is_empty() => Some("journey"),
+                VerifyEvidence::Capture if !v.has_captures() => Some("capture"),
+                VerifyEvidence::Journey if !v.has_journeys() => Some("journey"),
                 _ => None,
             })
             .collect();
@@ -847,4 +847,24 @@ impl ExternalRoot {
 #[serde(deny_unknown_fields)]
 pub struct Baseline {
     pub commit: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn detail_requires_a_named_journey() {
+        let record: Platform = serde_yaml::from_str(
+            "status: implemented\nimplemented_by: sol\nverification:\n  by: agy\n  at: 2026-11-20\n  commit: 0123456789abcdef0123456789abcdef01234567\n  captures: [reader.ready]\n  journeys: [\" \"]\n",
+        )
+        .unwrap();
+        let detail: Detail =
+            serde_yaml::from_str("id: page-turn\nkind: motion\nspec:\n  text: Pages slide.\n")
+                .unwrap();
+        assert!(record.unverified_reason().is_none());
+        assert_eq!(
+            detail.unverified_reason(&record).as_deref(),
+            Some("verification lacks a required journey (verify_requires)")
+        );
+    }
 }
