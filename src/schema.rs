@@ -45,7 +45,12 @@ pub fn exact_commit(s: &str) -> bool {
 /// Record text with nothing but whitespace: Unicode `White_Space` plus U+FEFF. The
 /// published pattern `[^\s\u0085\uFEFF]` gives the same set under ECMAScript `\s`.
 pub fn blank_text(s: &str) -> bool {
-    s.chars().all(|c| c.is_whitespace() || c == '\u{FEFF}')
+    s.chars().all(record_space)
+}
+
+/// Whitespace in a project record: Unicode `White_Space` plus U+FEFF.
+pub fn record_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{FEFF}'
 }
 
 pub fn same_identity(a: &str, b: &str) -> bool {

@@ -36,7 +36,7 @@ is not its ID, a record in the other kind's directory, a duplicate ID, a check w
 is absent, a `supersedes` that names no record of the same kind or forms a loop, and a
 `claims` or `checks` that is not a directory or cannot be read (only an absent one is
 skipped). The root itself must be a directory, and a `claims` or `checks` link must resolve to one.
-Every other entry except dotfiles must be a `.yaml` record. Each
+Every other entry except dotfiles (any name whose first byte is `.`) must be a `.yaml` record. Each
 listed entry must be named `<id>.yaml` and hold its directory's kind; the file a link
 resolves to must too, wherever it lives, including through a linked `claims` or `checks`
 directory.
@@ -159,9 +159,10 @@ attribution:
     account: checker-bot          # the account it was published under, or "unknown"
 ```
 
-No identity field may be blank; write `unknown` instead. Every text field (statements,
+`at` must be a real calendar date (`2025-02-29` is rejected). No identity field may be blank; write `unknown` instead. Every text field (statements,
 reasons, evidence references, capture and journey references) needs a non-whitespace
-character, where whitespace is Unicode `White_Space` plus U+FEFF (the schema pattern
+character, where whitespace is Unicode `White_Space` plus U+FEFF; a url reference may
+contain none of it (percent-encode it instead) (the schema pattern
 `[^\s\u0085\uFEFF]` gives the same set in ECMAScript). A capture key or journey reference needs an ASCII letter or digit, as catalog
 evidence does, and a journey's path and test name each need a visible letter or digit (any
 script), so an invisible character such as U+200B names nothing. The test name is the last

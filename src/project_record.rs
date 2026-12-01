@@ -512,7 +512,7 @@ const HOST: &str = "an http(s) url needs a valid host";
 /// What is wrong with a url reference: it needs an RFC 3986 scheme and something after
 /// it, and `http` and `https` also need a valid host.
 fn url_problem(url: &str) -> Option<&'static str> {
-    if url.contains(char::is_whitespace) {
+    if url.contains(schema::record_space) {
         return Some("a url reference cannot contain whitespace");
     }
     let Some((scheme, rest)) = url.split_once(':').filter(|(scheme, rest)| {
@@ -611,7 +611,14 @@ fn check_units(claim: &Claim, problems: &mut Problems) {
     }
 }
 
+fn check_date(at: &str, problems: &mut Problems) {
+    if crate::tracker::calendar_day(at).is_none() {
+        problems.push(format!("$.at: {at} is not a calendar date"));
+    }
+}
+
 fn check_claim(claim: &Claim, problems: &mut Problems) {
+    check_date(&claim.at, problems);
     check_attribution("$.attribution", &claim.attribution, problems);
     check_units(claim, problems);
     check_evidence("$.sources", &claim.sources, problems);
@@ -722,6 +729,7 @@ fn check_step(at: &str, step: &Step, problems: &mut Problems) {
 }
 
 fn check_check(check: &Check, problems: &mut Problems) {
+    check_date(&check.at, problems);
     check_attribution("$.attribution", &check.attribution, problems);
     let mut environments = vec![("$.environment".to_string(), &check.environment)];
     for (u, unit) in check.units.iter().enumerate() {
@@ -940,11 +948,10 @@ impl RecordSet {
             }
             files.sort();
             for file in files {
-                let name = file
+                if file
                     .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default();
-                if name.starts_with('.') {
+                    .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
+                {
                     continue;
                 }
                 if file.extension().and_then(|e| e.to_str()) != Some("yaml") {
@@ -1368,8 +1375,19 @@ mod tests {
             "https://ex%41mple.org/a",
             "mailto:team@example.org",
             "urn:example:a",
+            "https://example.org/a%EF%BB%BFb",
         ] {
             assert!(url_problem(valid).is_none(), "{valid}");
+        }
+        for spaced in [
+            "https://example.org/a\u{FEFF}b",
+            "https://example.org/a\u{0085}b",
+        ] {
+            assert_eq!(
+                url_problem(spaced),
+                Some("a url reference cannot contain whitespace"),
+                "{spaced:?}"
+            );
         }
         assert_eq!(url_problem("https://[]/log"), Some(HOST));
         assert_eq!(
@@ -1478,6 +1496,12 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("claims")).expect("mkdir");
         fs::write(root.join("claims/.gitkeep"), "").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let hidden = std::ffi::OsStr::from_bytes(b".hidden-\xff");
+            fs::write(root.join("claims").join(hidden), "").expect("write");
+        }
         assert!(RecordSet::load(&root).is_ok());
         fs::write(root.join("claims/widget.release-checks-pass.yml"), CLAIM).expect("write");
         let text = RecordSet::load(&root).expect_err("yml").join("\n");
@@ -1490,6 +1514,15 @@ mod tests {
             let text = RecordSet::load(&root).expect_err("dangling").join("\n");
             assert!(text.contains("not a directory"), "{text}");
             let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn record_dates_are_calendar_dates() {
+        assert!(parse(&edit(CLAIM, "at: 2026-12-01", "at: 2024-02-29")).is_ok());
+        for (text, record) in [(CLAIM, "claim"), (CHECK, "check")] {
+            let found = problems(&edit(text, "at: 2026-12-01", "at: 2025-02-29"));
+            assert!(found.contains("not a calendar date"), "{record}: {found}");
         }
     }
 
