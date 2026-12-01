@@ -56,12 +56,13 @@ fn main() -> ExitCode {
                     .map(|(unit, outcome)| format!("{unit} {outcome}"))
                     .collect();
                 println!(
-                    "ok: {path}: check {} of {}: {} ({}); independent: {}; verifies the claim: {}",
+                    "ok: {path}: check {} of {}: {} ({}); independent: {}; observed: {}; verifies the claim: {}",
                     check.id,
                     claim.id,
                     assessment.outcome,
                     units.join(", "),
                     if assessment.independent { "yes" } else { "no" },
+                    if assessment.observed { "yes" } else { "no (reported)" },
                     if assessment.verifies { "yes" } else { "no" },
                 );
             }

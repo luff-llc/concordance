@@ -423,6 +423,13 @@
         "claim": {
           "$ref": "#/$defs/record_id"
         },
+        "basis": {
+          "enum": [
+            "observed",
+            "reported"
+          ],
+          "description": "observed (default): the checker did the work. reported: results imported from another system's report; such a check never verifies its claim."
+        },
         "repository": {
           "$ref": "#/$defs/text"
         },

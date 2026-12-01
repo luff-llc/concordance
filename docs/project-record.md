@@ -140,8 +140,12 @@ Outcomes are derived bottom-up, and each stored outcome must equal its derivatio
 
 A check is **independent** when its author's `id` differs from the claim author's,
 ignoring case and surrounding record whitespace, and neither is `unknown`: the rule
-catalog verifications use for `by` and `implemented_by`. A check **verifies** its claim when it is
-independent and its outcome is `passed`. `assess` validates both records again first, so
+catalog verifications use for `by` and `implemented_by`. A check is **observed** unless it
+says `basis: reported`, meaning its results are imported from another system's report
+(a CI run's status, say) rather than seen by the checker; a reported result is not an
+observation. A check **verifies** its claim when it is independent, observed and its
+outcome is `passed`, so a reported check keeps its checker's identity and outcomes but
+never verifies. `assess` validates both records again first, so
 an edited value whose stored outcome no longer matches its steps is rejected. Like catalog `verified`, neither is ever stored.
 
 ## Attribution

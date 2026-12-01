@@ -137,6 +137,22 @@ pub struct Claim {
     pub notes: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Basis {
+    /// The checker did the work it records.
+    #[default]
+    Observed,
+    /// The results are imported from another system's report; a reported result is not
+    /// an observation, so such a check never verifies a claim.
+    Reported,
+}
+impl Basis {
+    fn is_observed(&self) -> bool {
+        *self == Basis::Observed
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Method {
@@ -263,6 +279,8 @@ pub struct Check {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supersedes: Option<String>,
     pub claim: String,
+    #[serde(default, skip_serializing_if = "Basis::is_observed")]
+    pub basis: Basis,
     pub repository: String,
     pub commit: String,
     pub at: String,
@@ -864,7 +882,10 @@ pub struct Assessment {
     /// The checker is not the claim's author (ignoring case and surrounding space), and
     /// neither is unknown.
     pub independent: bool,
-    /// An independent check in which every unit passed.
+    /// The checker observed the results itself rather than importing another system's
+    /// report (`basis: reported`).
+    pub observed: bool,
+    /// An independent, observed check in which every unit passed.
     pub verifies: bool,
 }
 
@@ -949,11 +970,13 @@ pub fn assess(claim: &Claim, check: &Check) -> Result<Assessment, Problems> {
         && !schema::same_record_identity(checker, author)
         && !schema::same_record_identity(checker, UNKNOWN)
         && !schema::same_record_identity(author, UNKNOWN);
+    let observed = check.basis.is_observed();
     Ok(Assessment {
-        verifies: independent && outcome == Outcome::Passed,
+        verifies: independent && observed && outcome == Outcome::Passed,
         units,
         outcome,
         independent,
+        observed,
     })
 }
 
@@ -1204,6 +1227,26 @@ mod tests {
             "widget.release-checks-pass.yaml"
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_reported_check_never_verifies() {
+        let reported = edit(
+            CHECK,
+            "  - unit: linux-packaging\n    outcome: not-run\n    reason: The checker had no Linux machine.\n",
+            "  - unit: linux-packaging\n    outcome: passed\n    steps:\n      - method: inspection\n        outcome: passed\n        evidence:\n          - kind: url\n            ref: https://ci.example.org/example/widget/runs/1\n            note: The run reported success.\n",
+        );
+        let observed = assess(&claim(CLAIM), &check(&reported)).expect("assess");
+        assert!(observed.observed && observed.verifies);
+        let reported = edit(
+            &reported,
+            "claim: widget.release-checks-pass\n",
+            "claim: widget.release-checks-pass\nbasis: reported\n",
+        );
+        let assessment = assess(&claim(CLAIM), &check(&reported)).expect("assess");
+        assert_eq!(assessment.outcome, Outcome::Passed);
+        assert!(assessment.independent && !assessment.observed && !assessment.verifies);
+        assert!(problems(&edit(&reported, "basis: reported", "basis: claimed")).contains("basis"));
     }
 
     #[test]
