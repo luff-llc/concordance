@@ -618,6 +618,8 @@ pub struct Assessment {
 /// Check a check against the claim it names, and assess it.
 pub fn assess(claim: &Claim, check: &Check) -> Result<Assessment, Problems> {
     let mut problems = Vec::new();
+    check_claim(claim, &mut problems);
+    check_check(check, &mut problems);
     if check.claim != claim.id {
         problems.push(format!(
             "$.claim: names {} but was assessed against {}",
@@ -983,7 +985,10 @@ mod tests {
         .contains("model: blank"));
         let mut blank = check(CHECK);
         blank.attribution.author.id = " ".into();
-        assert!(!assess(&claim(CLAIM), &blank).expect("assess").independent);
+        assert!(assess(&claim(CLAIM), &blank)
+            .expect_err("blank author")
+            .join("\n")
+            .contains("author.id: blank"));
     }
 
     #[test]
@@ -1058,6 +1063,22 @@ mod tests {
             "  tools:\n    0x10: a\n    \"16\": b\n",
         );
         assert!(problems(&tools).contains("is not a string"));
+    }
+
+    #[test]
+    fn assess_rechecks_edited_records() {
+        let mut edited = check(CHECK);
+        let unit = edited
+            .units
+            .iter_mut()
+            .find(|u| u.unit == "unit-tests")
+            .expect("unit");
+        unit.steps[0].exit_code = Some(1);
+        unit.steps[0].outcome = StepOutcome::Failed;
+        let text = assess(&claim(CLAIM), &edited)
+            .expect_err("stale unit outcome")
+            .join("\n");
+        assert!(text.contains("outcome"), "{text}");
     }
 
     #[test]
