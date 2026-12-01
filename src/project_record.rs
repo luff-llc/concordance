@@ -379,7 +379,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
                 record.kind()
             ));
         }
-        if path.file_name().and_then(|n| n.to_str()) != Some(&format!("{}.yaml", record.id())) {
+        if full.file_name().and_then(|n| n.to_str()) != Some(&format!("{}.yaml", record.id())) {
             problems.push(format!("file must be named {}.yaml", record.id()));
         }
         if !problems.is_empty() {
@@ -732,6 +732,9 @@ impl RecordSet {
     /// Load every record and check references between them. Either directory may be absent.
     pub fn load(root: impl AsRef<Path>) -> Result<Self, Problems> {
         let root = root.as_ref();
+        if !root.is_dir() {
+            return Err(vec![format!("{}: not a records directory", root.display())]);
+        }
         let mut set = RecordSet::default();
         let mut problems = Vec::new();
         for directory in ["claims", "checks"] {
@@ -762,6 +765,18 @@ impl RecordSet {
                 match load(&file) {
                     Ok(record) => {
                         let id = record.id().to_owned();
+                        if !directory.starts_with(record.kind()) {
+                            problems.push(format!(
+                                "{}: a {} listed in {directory}/",
+                                file.display(),
+                                record.kind()
+                            ));
+                        }
+                        if file.file_name().and_then(|n| n.to_str()) != Some(&format!("{id}.yaml"))
+                        {
+                            problems
+                                .push(format!("{}: file must be named {id}.yaml", file.display()));
+                        }
                         if set.claims.contains_key(&id) || set.checks.contains_key(&id) {
                             problems.push(format!("{}: duplicate record ID {id}", file.display()));
                         }
@@ -1178,6 +1193,57 @@ mod tests {
         fs::write(root.join("claims"), CLAIM).expect("write");
         let text = RecordSet::load(&root).expect_err("file").join("\n");
         assert!(text.contains("not a directory"), "{text}");
+        for bad in [root.join("claims"), root.join("absent")] {
+            let text = RecordSet::load(&bad).expect_err("root").join("\n");
+            assert!(text.contains("not a records directory"), "{text}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn record_set_checks_the_listed_entry() {
+        let root = std::env::temp_dir().join(format!("concordance-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for directory in ["claims", "checks", "store"] {
+            fs::create_dir_all(root.join(directory)).expect("mkdir");
+        }
+        let id = "widget.release-checks-pass";
+        fs::write(root.join(format!("store/{id}.yaml")), CLAIM).expect("write");
+        std::os::unix::fs::symlink(
+            root.join(format!("store/{id}.yaml")),
+            root.join(format!("checks/{id}.yaml")),
+        )
+        .expect("link");
+        let text = RecordSet::load(&root).expect_err("kind").join("\n");
+        assert!(text.contains("a claim listed in checks/"), "{text}");
+        fs::remove_file(root.join(format!("checks/{id}.yaml"))).expect("rm");
+        std::os::unix::fs::symlink(
+            root.join(format!("store/{id}.yaml")),
+            root.join("claims/other.yaml"),
+        )
+        .expect("link");
+        let text = RecordSet::load(&root).expect_err("name").join("\n");
+        assert!(
+            text.contains(&format!("file must be named {id}.yaml")),
+            "{text}"
+        );
+        fs::remove_file(root.join("claims/other.yaml")).expect("rm");
+        fs::create_dir_all(root.join("elsewhere/claims")).expect("mkdir");
+        fs::write(root.join("elsewhere/claims/target.yaml"), CLAIM).expect("write");
+        let text = load(root.join("elsewhere/claims/target.yaml"))
+            .expect_err("canonical name")
+            .join("\n");
+        assert!(text.contains("file must be named"), "{text}");
+        std::os::unix::fs::symlink(
+            root.join("elsewhere/claims/target.yaml"),
+            root.join(format!("store/{id}-link.yaml")),
+        )
+        .expect("link");
+        let text = load(root.join(format!("store/{id}-link.yaml")))
+            .expect_err("resolved name")
+            .join("\n");
+        assert!(text.contains("file must be named"), "{text}");
         let _ = fs::remove_dir_all(&root);
     }
 
