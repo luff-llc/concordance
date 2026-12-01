@@ -498,8 +498,10 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
     };
     // Names are checked as the directory lists them, not as the caller spelled them where
     // the filesystem ignores case. A name whose stored spelling cannot be read is kept as
-    // given and noted, so the record is rejected if that spelling would matter.
+    // given and noted, so the record is rejected if that spelling would matter: a
+    // directory's when it could be `claims` or `checks`, a file's when it is in a layout.
     let mut unknown: Vec<PathBuf> = Vec::new();
+    let mut unknown_files: Vec<PathBuf> = Vec::new();
     let directory = known_dir(
         &fs::canonicalize(parent).map_err(|e| vec![e.to_string()])?,
         &mut unknown,
@@ -509,7 +511,7 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
         given.to_owned()
     } else {
         entry_name(&directory, given).unwrap_or_else(|| {
-            unknown.push(directory.join(given));
+            unknown_files.push(directory.join(given));
             given.to_owned()
         })
     };
@@ -521,7 +523,7 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
             (Some(up), Some(file)) => {
                 let up = known_dir(up, &mut unknown);
                 let file = entry_name(&up, file).unwrap_or_else(|| {
-                    unknown.push(up.join(file));
+                    unknown_files.push(up.join(file));
                     file.to_owned()
                 });
                 up.join(file)
@@ -550,7 +552,8 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
     let in_layout = locations.iter().any(|l| reserved_kind(l).is_some());
     let unknown: Vec<String> = unknown
         .iter()
-        .filter(|at| in_layout || reserved_name(at))
+        .filter(|dir| reserved_name(dir))
+        .chain(unknown_files.iter().filter(|_| in_layout))
         .map(|at| {
             format!(
                 "cannot list the directory holding {} to check its stored name",
@@ -2032,7 +2035,9 @@ mod tests {
         }
         let id = "widget.release-checks-pass";
         fs::write(root.join(format!("claims/{id}.yaml")), CLAIM).expect("write");
-        fs::write(root.join("plain/any.yaml"), CLAIM).expect("write");
+        for file in ["any.yaml", "claims", "checks"] {
+            fs::write(root.join("plain").join(file), CLAIM).expect("write");
+        }
         for directory in ["claims", "plain"] {
             let search_only = fs::Permissions::from_mode(0o111);
             fs::set_permissions(root.join(directory), search_only).expect("chmod");
@@ -2041,13 +2046,17 @@ mod tests {
         let exact = load(root.join(format!("claims/{id}.yaml")));
         let upper = root.join(format!("claims/{}.yaml", id.to_uppercase()));
         let folded = upper.exists().then(|| load(&upper));
-        let plain = load(root.join("plain/any.yaml"));
+        let plain: Vec<_> = ["any.yaml", "claims", "checks"]
+            .map(|file| load(root.join("plain").join(file)))
+            .into_iter()
+            .filter(Result::is_err)
+            .collect();
         for directory in ["claims", "plain"] {
             let open = fs::Permissions::from_mode(0o755);
             fs::set_permissions(root.join(directory), open).expect("chmod");
         }
         fs::remove_dir_all(&root).expect("cleanup");
-        assert!(plain.is_ok(), "{plain:?}");
+        assert!(plain.is_empty(), "{plain:?}");
         if listable {
             return;
         }
