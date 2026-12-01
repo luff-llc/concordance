@@ -46,6 +46,7 @@ pub struct Review {
     pub user: Option<Account>,
     pub body: Option<String>,
     pub state: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     pub commit_id: Option<String>,
     pub html_url: String,
     pub pull_request_url: String,
@@ -793,6 +794,23 @@ mod tests {
         assert_eq!(deleted_commit.reviews[0].id, 5001);
         assert_eq!(deleted_commit.reviews[0].commit_id, None);
         Ok(())
+    }
+
+    #[test]
+    fn rejects_reviews_without_a_commit_id_property() {
+        let error = merged_with(|name, _| {
+            (name == "reviews-1.json").then(|| {
+                let file = File::open(fixture("merged").join(name))?;
+                let mut page: Value = serde_json::from_reader(file)?;
+                page[0]
+                    .as_object_mut()
+                    .expect("review is an object")
+                    .remove("commit_id");
+                Ok(serde_json::to_vec(&page)?)
+            })
+        })
+        .expect_err("a review must have a commit_id property");
+        assert!(error.to_string().contains("missing field `commit_id`"));
     }
 
     #[test]
