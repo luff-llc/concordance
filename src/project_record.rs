@@ -510,13 +510,19 @@ fn check_step(at: &str, step: &Step, problems: &mut Problems) {
         }
     }
     if let Some(journey) = &step.journey {
-        let (path, anchor) = crate::split_anchor(journey);
-        if path.is_empty() {
+        let (path, _) = crate::split_anchor(journey);
+        if path.trim().is_empty() {
             problems.push(format!("{at}.journey: needs a file path"));
         }
-        if journey.contains('#') && anchor.is_none() {
+        if journey
+            .split_once('#')
+            .is_some_and(|(_, test)| test.trim().is_empty())
+        {
             problems.push(format!("{at}.journey: names no test after #"));
         }
+    }
+    if step.capture.as_deref().is_some_and(|c| c.trim().is_empty()) {
+        problems.push(format!("{at}.capture: blank"));
     }
     if step.argv.is_empty() && (step.exit_code.is_some() || step.expected_exit_code.is_some()) {
         problems.push(format!(
@@ -1027,6 +1033,19 @@ mod tests {
         };
         assert!(step("tests/a.rs#Suite.method").is_empty());
         assert!(step("tests/a.rs#").join("\n").contains("names no test"));
+        assert!(step("\"tests/a.rs#   \"")
+            .join("\n")
+            .contains("names no test"));
+        assert!(step("\"   #Suite.method\"")
+            .join("\n")
+            .contains("needs a file path"));
+        let capture: Step = serde_yaml::from_str(
+            "method: capture\ncapture: \"   \"\noutcome: passed\nevidence: [{kind: file, ref: a.png}]\n",
+        )
+        .expect("step");
+        let mut problems = Vec::new();
+        check_step("$", &capture, &mut problems);
+        assert!(problems.join("\n").contains("capture: blank"));
     }
 
     #[test]
