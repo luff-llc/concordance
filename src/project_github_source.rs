@@ -475,15 +475,16 @@ struct CheckSuitePage {
 
 #[derive(Deserialize)]
 struct CheckSuite {
+    id: u64,
     head_sha: String,
 }
 
-fn check_suite_count(
+fn check_suite_page(
     read: &mut Reader<'_>,
     name: &str,
     endpoint: &str,
     selected_sha: &str,
-) -> Result<usize> {
+) -> Result<CheckSuitePage> {
     let page: CheckSuitePage = response(name, read(name, endpoint))?;
     if page.total_count > MAX_CHECK_SUITES {
         return fail(format!(
@@ -499,7 +500,7 @@ fn check_suite_count(
             page.total_count
         ));
     }
-    for suite in page.check_suites {
+    for suite in &page.check_suites {
         if !exact_commit(&suite.head_sha) {
             return fail(format!(
                 "GitHub {name} check suite head SHA is not a full revision SHA"
@@ -511,7 +512,7 @@ fn check_suite_count(
             ));
         }
     }
-    Ok(page.total_count)
+    Ok(page)
 }
 
 fn parent_page<T>(
@@ -617,7 +618,7 @@ fn collect(
     )?;
     let check_root = format!("{root}/commits/{}", selected_sha.to_ascii_lowercase());
     let suites_endpoint = format!("{check_root}/check-suites?per_page=1");
-    let suite_count = check_suite_count(
+    let suites = check_suite_page(
         &mut read,
         "check-suites-1.json",
         &suites_endpoint,
@@ -641,12 +642,14 @@ fn collect(
             Ok((page.check_runs, Some(page.total_count)))
         },
     )?;
-    let after_suite_count = check_suite_count(
+    let after_suites = check_suite_page(
         &mut read,
         "check-suites-end.json",
         &suites_endpoint,
         &selected_sha,
     )?;
+    let suite_count = suites.total_count;
+    let after_suite_count = after_suites.total_count;
     if suite_count != after_suite_count {
         return fail(format!(
             "cannot establish completeness of GitHub check runs: check suite count changed from {suite_count} to {after_suite_count} during collection"
@@ -666,6 +669,23 @@ fn collect(
             "cannot establish completeness of GitHub check runs: runs reference {} distinct check suites, but the selected commit has {suite_count}",
             run_suite_ids.len()
         ));
+    }
+    if suite_count == 1 {
+        let suite_id = suites.check_suites[0].id;
+        let after_suite_id = after_suites.check_suites[0].id;
+        if suite_id != after_suite_id {
+            return fail(format!(
+                "cannot establish completeness of GitHub check runs: sole check suite changed from {suite_id} to {after_suite_id} during collection"
+            ));
+        }
+        for run in &check_runs {
+            if run.check_suite.as_ref().and_then(|suite| suite.id) != Some(suite_id) {
+                return fail(format!(
+                    "cannot establish completeness of GitHub check runs: GitHub check run {} does not identify the sole check suite {suite_id}",
+                    run.id
+                ));
+            }
+        }
     }
 
     let after: Pull = response("pull-end.json", read("pull-end.json", &pull_path))?;
@@ -997,7 +1017,7 @@ mod tests {
     fn check_suites_with_count(count: usize) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&serde_json::json!({
             "total_count": count,
-            "check_suites": [{"head_sha": "ABCDEF1234567890ABCDEF1234567890ABCDEF12"}]
+            "check_suites": [{"id": 7101, "head_sha": "ABCDEF1234567890ABCDEF1234567890ABCDEF12"}]
         }))?)
     }
 
@@ -1030,14 +1050,18 @@ mod tests {
     fn rejects_malformed_or_wrong_revision_check_suite_rows() {
         let cases = [
             (
-                serde_json::json!([{"head_sha": "1234567890abcdef1234567890abcdef12345678"}]),
+                serde_json::json!([{"id": 7101, "head_sha": "1234567890abcdef1234567890abcdef12345678"}]),
                 "check suite head SHA does not match the selected commit",
             ),
             (
-                serde_json::json!([{"head_sha": "abcdef1"}]),
+                serde_json::json!([{"id": 7101, "head_sha": "abcdef1"}]),
                 "check suite head SHA is not a full revision SHA",
             ),
             (serde_json::json!(true), "expected a sequence"),
+            (
+                serde_json::json!([{"head_sha": "abcdef1234567890abcdef1234567890abcdef12"}]),
+                "missing field `id`",
+            ),
             (
                 serde_json::json!([]),
                 "has 0 check suite rows, expected 1 for total_count 1",
@@ -1065,7 +1089,8 @@ mod tests {
 
     #[test]
     fn rejects_surplus_check_suite_rows() {
-        let suite = serde_json::json!({"head_sha": "abcdef1234567890abcdef1234567890abcdef12"});
+        let suite =
+            serde_json::json!({"id": 7101, "head_sha": "abcdef1234567890abcdef1234567890abcdef12"});
         for invalid_page in ["check-suites-1.json", "check-suites-end.json"] {
             for total in [0, 1] {
                 let rows = vec![&suite; total + 1];
@@ -1115,8 +1140,11 @@ mod tests {
 
     #[test]
     fn bounds_distinct_run_suite_ids_by_the_suite_total() -> Result<()> {
-        for second_suite_id in [Some(7102), Some(7101), None] {
+        for second_suite_id in [Some(7103), Some(7101), None] {
             let result = merged_with(|name, _| {
+                if matches!(name, "check-suites-1.json" | "check-suites-end.json") {
+                    return Some(check_suites_with_count(2));
+                }
                 (name == "check-runs-1.json").then(|| {
                     let file = File::open(fixture("merged").join(name))?;
                     let mut page: Value = serde_json::from_reader(file)?;
@@ -1127,21 +1155,58 @@ mod tests {
                         Some(id) => serde_json::json!({"id": id}),
                         None => serde_json::json!({}),
                     };
-                    page["total_count"] = Value::from(2);
-                    page["check_runs"] = Value::Array(vec![first, second]);
+                    let mut third = first.clone();
+                    third["id"] = Value::from(7003);
+                    third["check_suite"]["id"] = Value::from(7102);
+                    page["total_count"] = Value::from(3);
+                    page["check_runs"] = Value::Array(vec![first, second, third]);
                     Ok(serde_json::to_vec(&page)?)
                 })
             });
-            if second_suite_id == Some(7102) {
-                let error = result.expect_err("two distinct suites cannot fit in a total of one");
+            if second_suite_id == Some(7103) {
+                let error = result.expect_err("three distinct suites cannot fit in a total of two");
                 assert!(error.to_string().contains(
-                    "runs reference 2 distinct check suites, but the selected commit has 1"
+                    "runs reference 3 distinct check suites, but the selected commit has 2"
                 ));
             } else {
-                assert_eq!(result?.check_runs.len(), 2);
+                assert_eq!(result?.check_runs.len(), 3);
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn rejects_a_run_that_does_not_identify_the_sole_suite() {
+        for suite in [serde_json::json!({"id": 7102}), serde_json::json!({})] {
+            let error = merged_with(|name, _| {
+                (name == "check-runs-1.json").then(|| {
+                    let file = File::open(fixture("merged").join(name))?;
+                    let mut page: Value = serde_json::from_reader(file)?;
+                    page["check_runs"][0]["check_suite"] = suite.clone();
+                    Ok(serde_json::to_vec(&page)?)
+                })
+            })
+            .expect_err("each run must identify the sole suite");
+            assert!(error
+                .to_string()
+                .contains("does not identify the sole check suite 7101"));
+        }
+    }
+
+    #[test]
+    fn rejects_a_change_in_the_sole_suite_id() {
+        let error = merged_with(|name, _| {
+            (name == "check-suites-end.json").then(|| {
+                let file = File::open(fixture("merged").join(name))?;
+                let mut page: Value = serde_json::from_reader(file)?;
+                page["check_suites"][0]["id"] = Value::from(7102);
+                Ok(serde_json::to_vec(&page)?)
+            })
+        })
+        .expect_err("the sole suite identity must not change");
+        assert!(error
+            .to_string()
+            .contains("sole check suite changed from 7101 to 7102"));
     }
 
     #[test]

@@ -43,10 +43,11 @@ The adapter reads the check suite count before and after fetching runs. It
 rejects the snapshot if either count exceeds 1,000 or if the counts differ,
 because it cannot establish completeness. Each response must contain a
 `check_suites` array with zero rows if the count is zero and exactly one row
-otherwise. Any returned row must carry a full head SHA that matches the
-selected commit, ignoring case. Zero suites require zero check runs, and
-the number of distinct suite IDs supplied by the runs cannot exceed the
-suite count.
+otherwise. Any returned row must carry a numeric ID and a full head SHA that
+matches the selected commit, ignoring case. With one suite, its ID must match
+across both reads and every run must identify that suite. Zero suites require
+zero check runs, and the number of distinct suite IDs supplied by the runs
+cannot exceed the suite count.
 
 For the paginated collections, start `N` at 1 and request `per_page=100`, up to
 ten pages per collection. An array collection ends with a page of fewer than
