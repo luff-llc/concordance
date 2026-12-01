@@ -41,9 +41,9 @@ pub fn exact_commit(s: &str) -> bool {
 }
 
 /// Whether two IDs name the same person or agent, ignoring surrounding space and Unicode case
-/// (folded through upper case, so `ß` matches `SS` and `ſ` matches `s`).
+/// (`ß`, `ẞ` and `SS` match; `ſ` matches `s`). It errs toward "same": `ı` matches `I`.
 pub fn same_identity(a: &str, b: &str) -> bool {
-    let fold = |s: &str| s.trim().to_uppercase().to_lowercase();
+    let fold = |s: &str| s.trim().to_lowercase().to_uppercase().to_lowercase();
     fold(a) == fold(b)
 }
 

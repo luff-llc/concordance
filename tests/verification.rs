@@ -152,6 +152,7 @@ fn verifier_equal_to_author_exits_non_zero() {
     assert!(!f.track("json").0.status.success(), "track");
     assert!(concordance::schema::same_identity("Élodie", " élodie "));
     assert!(concordance::schema::same_identity("CHECK-SS", "check-ß"));
+    assert!(concordance::schema::same_identity("Groß", "GROẞ"));
     assert!(!concordance::schema::same_identity("sol", "agy"));
 }
 
