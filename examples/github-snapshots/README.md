@@ -48,8 +48,8 @@ because it cannot establish completeness. Each response must contain a
 otherwise. Any returned row must carry a numeric ID and a full head SHA that
 matches the selected commit, ignoring case. With one suite, its ID must match
 across both reads and every run must identify that suite. Zero suites require
-zero check runs, and the number of distinct suite IDs supplied by the runs
-cannot exceed the suite count.
+zero check runs, and the number of distinct suite IDs across both suite
+responses and all runs cannot exceed the suite count.
 
 For the paginated collections, start `N` at 1 and request `per_page=100`, up to
 ten pages per collection. An array collection ends with a page of fewer than

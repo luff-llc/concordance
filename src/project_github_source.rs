@@ -663,16 +663,6 @@ fn collect(
             "cannot establish completeness of GitHub check runs: found check runs but no check suites",
         );
     }
-    let run_suite_ids: BTreeSet<_> = check_runs
-        .iter()
-        .filter_map(|run| run.check_suite.as_ref().and_then(|suite| suite.id))
-        .collect();
-    if run_suite_ids.len() > suite_count {
-        return fail(format!(
-            "cannot establish completeness of GitHub check runs: runs reference {} distinct check suites, but the selected commit has {suite_count}",
-            run_suite_ids.len()
-        ));
-    }
     if suite_count == 1 {
         let suite_id = suites.check_suites[0].id;
         let after_suite_id = after_suites.check_suites[0].id;
@@ -689,6 +679,23 @@ fn collect(
                 ));
             }
         }
+    }
+    let observed_suite_ids: BTreeSet<_> = suites
+        .check_suites
+        .iter()
+        .chain(&after_suites.check_suites)
+        .map(|suite| suite.id)
+        .chain(
+            check_runs
+                .iter()
+                .filter_map(|run| run.check_suite.as_ref().and_then(|suite| suite.id)),
+        )
+        .collect();
+    if observed_suite_ids.len() > suite_count {
+        return fail(format!(
+            "cannot establish completeness of GitHub check runs: responses identify {} distinct check suites, but the selected commit has {suite_count}",
+            observed_suite_ids.len()
+        ));
     }
 
     let after: Pull = response("pull-end.json", read("pull-end.json", &pull_path))?;
@@ -1169,10 +1176,52 @@ mod tests {
             if second_suite_id == Some(7103) {
                 let error = result.expect_err("three distinct suites cannot fit in a total of two");
                 assert!(error.to_string().contains(
-                    "runs reference 3 distinct check suites, but the selected commit has 2"
+                    "responses identify 3 distinct check suites, but the selected commit has 2"
                 ));
             } else {
                 assert_eq!(result?.check_runs.len(), 3);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bounds_the_union_of_suite_ids_from_both_reads_and_runs() -> Result<()> {
+        for (closing_suite, run_suites, accepted) in [
+            (7101, [7102, 7103], false),
+            (7101, [7101, 7102], true),
+            (7102, [7102, 7103], false),
+            (7103, [7101, 7102], false),
+        ] {
+            let result = merged_with(|name, _| {
+                matches!(
+                    name,
+                    "check-suites-1.json" | "check-suites-end.json" | "check-runs-1.json"
+                )
+                .then(|| {
+                    let file = File::open(fixture("merged").join(name))?;
+                    let mut page: Value = serde_json::from_reader(file)?;
+                    page["total_count"] = Value::from(2);
+                    if name == "check-runs-1.json" {
+                        let mut first = page["check_runs"][0].clone();
+                        let mut second = first.clone();
+                        first["check_suite"]["id"] = Value::from(run_suites[0]);
+                        second["id"] = Value::from(7002);
+                        second["check_suite"]["id"] = Value::from(run_suites[1]);
+                        page["check_runs"] = Value::Array(vec![first, second]);
+                    } else if name == "check-suites-end.json" {
+                        page["check_suites"][0]["id"] = Value::from(closing_suite);
+                    }
+                    Ok(serde_json::to_vec(&page)?)
+                })
+            });
+            if accepted {
+                assert_eq!(result?.check_runs.len(), 2);
+            } else {
+                let error = result.expect_err("three observed suites cannot fit in a total of two");
+                assert!(error.to_string().contains(
+                    "responses identify 3 distinct check suites, but the selected commit has 2"
+                ));
             }
         }
         Ok(())
