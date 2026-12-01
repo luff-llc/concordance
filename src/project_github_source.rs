@@ -43,7 +43,7 @@ pub struct Review {
     pub user: Option<Account>,
     pub body: Option<String>,
     pub state: String,
-    pub commit_id: String,
+    pub commit_id: Option<String>,
     pub html_url: String,
     pub submitted_at: Option<String>,
 }
@@ -539,6 +539,26 @@ mod tests {
             Some(CheckAppOwner::Enterprise { id: 9001, slug })
                 if slug == "example-enterprise"
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn retains_reviews_with_a_deleted_commit() -> Result<()> {
+        let original = replay(fixture("merged"))?;
+        assert_eq!(
+            original.reviews[0].commit_id.as_deref(),
+            Some(original.head_sha.as_str())
+        );
+        let deleted_commit = merged_with(|name, _| {
+            (name == "reviews-1.json").then(|| {
+                let file = File::open(fixture("merged").join(name))?;
+                let mut page: Value = serde_json::from_reader(file)?;
+                page[0]["commit_id"] = Value::Null;
+                Ok(serde_json::to_vec(&page)?)
+            })
+        })?;
+        assert_eq!(deleted_commit.reviews[0].id, 5001);
+        assert_eq!(deleted_commit.reviews[0].commit_id, None);
         Ok(())
     }
 
