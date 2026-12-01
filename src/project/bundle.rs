@@ -55,6 +55,8 @@ pub(super) struct Bundle {
     requests: Vec<Value>,
     decisions: Vec<Value>,
     warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metrics: Option<Value>,
     assessments: BTreeMap<String, Assessment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     forge: Option<Value>,
@@ -67,7 +69,7 @@ impl Bundle {
     pub(super) fn new(source: Source) -> Self {
         Self { format: FORMAT, source, claims: vec![], checks: vec![], requests: vec![],
             decisions: vec![], warnings: vec![], assessments: BTreeMap::new(), forge: None,
-            record_store: None, publications: vec![] }
+            record_store: None, publications: vec![], metrics: None }
     }
 
     pub(super) fn include(&mut self, set: RecordSet) -> Result<()> {
@@ -104,6 +106,7 @@ impl Bundle {
         struct Exchange {
             format: String, source: Source, requests: Vec<Value>, decisions: Vec<Value>,
             #[serde(default)] warnings: Vec<String>,
+            metrics: Option<Value>,
         }
         let exchange: Exchange = serde_json::from_value(value)?;
         if exchange.format != FORMAT || !self.source.matches(&exchange.source.repository, &exchange.source.revision) {
@@ -113,6 +116,13 @@ impl Bundle {
             let repo = row.get("repository").and_then(Value::as_str).ok_or("exchange row missing repository")?;
             let revision = row.get("revision").and_then(Value::as_str).ok_or("exchange row missing revision")?;
             if !self.source.matches(repo, revision) { return Err("exchange row outside selected revision".into()); }
+        }
+        if let Some(metrics) = exchange.metrics {
+            if metrics["format"] != "typeset-exchange-metrics/v1" ||
+                metrics["visibleRequests"].as_u64() != Some(exchange.requests.len() as u64) {
+                return Err("exchange measurements differ from the visible request collection".into());
+            }
+            self.metrics = Some(metrics);
         }
         self.requests = exchange.requests;
         self.decisions = exchange.decisions;
