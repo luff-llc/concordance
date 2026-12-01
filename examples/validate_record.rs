@@ -3,7 +3,7 @@
 //!
 //! `cargo run --locked --example validate_record -- claim.yaml check.yaml`
 use concordance::project_record::{assess, load, Record};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -15,8 +15,17 @@ fn main() -> ExitCode {
     let mut failed = false;
     let mut claims = BTreeMap::new();
     let mut checks = Vec::new();
+    let mut ids = BTreeSet::new();
     for path in &paths {
-        match load(path) {
+        let record = load(path);
+        if let Ok(record) = &record {
+            if !ids.insert(record.id().to_owned()) {
+                failed = true;
+                eprintln!("error: {path}: duplicate record ID {}", record.id());
+                continue;
+            }
+        }
+        match record {
             Ok(Record::Claim(claim)) => {
                 println!("ok: {path}: claim {}", claim.id);
                 claims.insert(claim.id.clone(), claim);
