@@ -320,7 +320,7 @@ pub fn parse(text: &str) -> Result<Record, Problems> {
         return Err(vec![format!("YAML: mapping key {key:?} is not a string")]);
     }
     let mut value = serde_json::to_value(yaml).map_err(|e| vec![format!("YAML: {e}")])?;
-    integral_numbers(&mut value);
+    integral_numbers(text, &mut value);
     let kind = match value.get("record").and_then(Value::as_str) {
         Some(kind @ ("claim" | "check")) => kind,
         _ => return Err(vec!["$.record: must be \"claim\" or \"check\"".into()]),
@@ -347,26 +347,111 @@ pub fn parse(text: &str) -> Result<Record, Problems> {
     }
 }
 
-/// Writes each integral number as an integer, as JSON Schema's `integer` counts `1.0`.
-fn integral_numbers(value: &mut Value) {
-    match value {
-        Value::Number(n) if !n.is_i64() && !n.is_u64() => {
-            let integer = n.as_f64().filter(|f| f.fract() == 0.0).and_then(|f| {
-                if (0.0..18_446_744_073_709_551_616.0).contains(&f) {
-                    Some(Value::from(f as u64))
-                } else if (-9_223_372_036_854_775_808.0..0.0).contains(&f) {
-                    Some(Value::from(f as i64))
-                } else {
-                    None
+/// The integer fields as written, read only to find the exact value of a decimal one.
+#[derive(Deserialize)]
+struct NumberText {
+    version: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CheckNumberText {
+    units: Vec<UnitNumberText>,
+}
+
+#[derive(Deserialize)]
+struct UnitNumberText {
+    #[serde(default)]
+    steps: Vec<StepNumberText>,
+}
+
+#[derive(Deserialize)]
+struct StepNumberText {
+    exit_code: Option<String>,
+    expected_exit_code: Option<String>,
+}
+
+/// Writes each integer field given in decimal notation as an integer when its written value
+/// is exactly one, as JSON Schema's `integer` counts `1.0`. The value comes from the text,
+/// never from a rounded float, so `1.00000000000000001` stays a non-integer.
+fn integral_numbers(text: &str, value: &mut Value) {
+    fn replace(field: Option<&mut Value>, written: Option<&String>) {
+        if let (Some(field), Some(written)) = (field, written) {
+            if field.as_f64().is_some() && !field.is_i64() && !field.is_u64() {
+                if let Some(integer) = exact_integer(written) {
+                    *field = integer;
                 }
-            });
-            if let Some(integer) = integer {
-                *value = integer;
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(integral_numbers),
-        Value::Object(fields) => fields.values_mut().for_each(integral_numbers),
-        _ => {}
+    }
+    if let Ok(numbers) = serde_yaml::from_str::<NumberText>(text) {
+        replace(value.get_mut("version"), numbers.version.as_ref());
+    }
+    if value.get("record").and_then(Value::as_str) != Some("check") {
+        return;
+    }
+    let Ok(numbers) = serde_yaml::from_str::<CheckNumberText>(text) else {
+        return;
+    };
+    let Some(units) = value.get_mut("units").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for (unit, written) in units.iter_mut().zip(&numbers.units) {
+        let Some(steps) = unit.get_mut("steps").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for (step, written) in steps.iter_mut().zip(&written.steps) {
+            replace(step.get_mut("exit_code"), written.exit_code.as_ref());
+            replace(
+                step.get_mut("expected_exit_code"),
+                written.expected_exit_code.as_ref(),
+            );
+        }
+    }
+}
+
+/// The integer a decimal numeral such as `-3.0` or `1.2e1` writes exactly, if it is one that
+/// fits in 64 bits.
+fn exact_integer(written: &str) -> Option<Value> {
+    let (negative, unsigned) = match written.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, written.strip_prefix('+').unwrap_or(written)),
+    };
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+        None => (unsigned, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if (whole.is_empty() && fraction.is_empty())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{whole}{fraction}");
+    let leading = digits.len() - digits.trim_start_matches('0').len();
+    let digits = digits.trim_start_matches('0').trim_end_matches('0');
+    if digits.is_empty() {
+        return Some(Value::from(0u64));
+    }
+    // digits × 10^scale, where scale counts the zeros after the digits.
+    let point =
+        (i64::try_from(whole.len()).ok()? - i64::try_from(leading).ok()?).checked_add(exponent)?;
+    let scale = point - i64::try_from(digits.len()).ok()?;
+    if !(0..=20).contains(&scale) {
+        return None;
+    }
+    let magnitude = format!("{digits}{}", "0".repeat(usize::try_from(scale).ok()?))
+        .parse::<u64>()
+        .ok()?;
+    if !negative {
+        return Some(Value::from(magnitude));
+    }
+    match i64::try_from(magnitude) {
+        Ok(n) => Some(Value::from(-n)),
+        Err(_) if magnitude == 1 << 63 => Some(Value::from(i64::MIN)),
+        Err(_) => None,
     }
 }
 
@@ -500,8 +585,16 @@ fn pick_entry(names: Vec<OsString>, given: &OsStr, same: impl Fn(&OsStr) -> bool
     if names.iter().any(|n| n == given) {
         return given.to_owned();
     }
-    let mut matches = names.into_iter().filter(|n| same(n));
-    match (matches.next(), matches.next()) {
+    let matches: Vec<OsString> = names.into_iter().filter(|n| same(n)).collect();
+    if let [name] = matches.as_slice() {
+        return name.clone();
+    }
+    // Hard links share the file: the requested entry is the one spelled like `given`.
+    let folded = |name: &OsStr| name.to_str().map(str::to_lowercase);
+    let mut alike = matches
+        .into_iter()
+        .filter(|n| folded(n).is_some() && folded(n) == folded(given));
+    match (alike.next(), alike.next()) {
         (Some(name), None) => name,
         _ => given.to_owned(),
     }
@@ -1807,14 +1900,66 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[cfg(unix)]
     #[test]
     fn an_integral_version_may_be_written_as_a_decimal() {
         assert!(parse(&edit(CLAIM, "version: 1\n", "version: 1.0\n")).is_ok());
-        assert!(problems(&edit(CLAIM, "version: 1\n", "version: 1.5\n")).contains("$.version"));
-        assert!(problems(&edit(CLAIM, "version: 1\n", "version: 2.0\n")).contains("$.version"));
+        assert!(parse(&edit(CLAIM, "version: 1\n", "version: 0.1e1\n")).is_ok());
+        for version in [
+            "1.5",
+            "2.0",
+            "1.00000000000000001",
+            "1e-1",
+            "1e99999999999999999",
+        ] {
+            let text = edit(CLAIM, "version: 1\n", &format!("version: {version}\n"));
+            assert!(problems(&text).contains("$.version"), "{version}");
+        }
     }
 
+    #[test]
+    fn decimal_exit_codes_keep_their_exact_value() {
+        let at = "argv: [cargo, test, --locked]\n        exit_code: 0\n";
+        let ran = |exit: &str, expected: &str| {
+            edit(
+                CHECK,
+                at,
+                &format!(
+                    "argv: [cargo, test, --locked]\n        exit_code: {exit}\n        expected_exit_code: {expected}\n"
+                ),
+            )
+        };
+        assert!(parse(&ran("3.0", "3")).is_ok());
+        assert!(parse(&ran("9007199254740992.0", "9007199254740992")).is_ok());
+        assert!(parse(&ran("9007199254740993.0", "9007199254740992")).is_err());
+        assert!(parse(&ran("1.00000000000000001", "1")).is_err());
+        assert_eq!(
+            exact_integer("-9223372036854775808.0"),
+            Some(Value::from(i64::MIN))
+        );
+        assert_eq!(exact_integer("1.2e1"), Some(Value::from(12u64)));
+        assert_eq!(exact_integer("0.0e5"), Some(Value::from(0u64)));
+        assert_eq!(exact_integer("18446744073709551616.0"), None);
+        assert_eq!(exact_integer(".inf"), None);
+    }
+
+    #[test]
+    fn a_hard_linked_record_is_read_under_its_requested_name() {
+        let names = || vec![OsString::from(".alpha.yaml"), OsString::from("alpha.yaml")];
+        assert_eq!(
+            pick_entry(names(), OsStr::new("ALPHA.yaml"), |_| true),
+            "alpha.yaml"
+        );
+        assert_eq!(
+            pick_entry(names(), OsStr::new(".ALPHA.yaml"), |_| true),
+            ".alpha.yaml"
+        );
+        assert_eq!(
+            pick_entry(names(), OsStr::new("beta.yaml"), |_| true),
+            "beta.yaml"
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn records_directory_names_are_read_as_listed() {
         let root = std::env::temp_dir().join(format!("concordance-dircase-{}", std::process::id()));
@@ -1851,6 +1996,7 @@ mod tests {
         fs::remove_dir_all(&root).expect("cleanup");
     }
 
+    #[cfg(unix)]
     #[test]
     fn record_set_checks_targets_through_a_linked_directory() {
         let root = std::env::temp_dir().join(format!("concordance-dirlink-{}", std::process::id()));
