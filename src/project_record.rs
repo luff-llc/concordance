@@ -297,6 +297,9 @@ impl Record {
 pub fn parse(text: &str) -> Result<Record, Problems> {
     let yaml: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| vec![format!("YAML: {e}")])?;
+    if let Some(key) = non_string_key(&yaml) {
+        return Err(vec![format!("YAML: mapping key {key:?} is not a string")]);
+    }
     let value = serde_json::to_value(yaml).map_err(|e| vec![format!("YAML: {e}")])?;
     let kind = match value.get("record").and_then(Value::as_str) {
         Some(kind @ ("claim" | "check")) => kind,
@@ -321,6 +324,21 @@ pub fn parse(text: &str) -> Result<Record, Problems> {
         Ok(record)
     } else {
         Err(problems)
+    }
+}
+
+fn non_string_key(value: &serde_yaml::Value) -> Option<serde_yaml::Value> {
+    match value {
+        serde_yaml::Value::Mapping(map) => map.iter().find_map(|(k, v)| {
+            if k.is_string() {
+                non_string_key(v)
+            } else {
+                Some(k.clone())
+            }
+        }),
+        serde_yaml::Value::Sequence(items) => items.iter().find_map(non_string_key),
+        serde_yaml::Value::Tagged(tagged) => non_string_key(&tagged.value),
+        _ => None,
     }
 }
 
@@ -1010,6 +1028,16 @@ mod tests {
         for invalid in ["://example.org", "example.org/a", "1http://x", "https:"] {
             assert!(!has_scheme(invalid), "{invalid}");
         }
+    }
+
+    #[test]
+    fn mapping_keys_are_strings() {
+        let tools = edit(
+            CHECK,
+            "  tools:\n",
+            "  tools:\n    0x10: a\n    \"16\": b\n",
+        );
+        assert!(problems(&tools).contains("is not a string"));
     }
 
     #[test]
