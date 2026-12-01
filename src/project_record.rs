@@ -496,16 +496,22 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let directory = listed_dir(&fs::canonicalize(parent).map_err(|e| vec![e.to_string()])?);
-    let given = path.file_name().unwrap_or_default();
     // Names are checked as the directory lists them, not as the caller spelled them where
-    // the filesystem ignores case.
-    let file_name = OsString::from(format!("{}.yaml", record.id()));
-    let expected = [file_name.as_os_str()];
+    // the filesystem ignores case. A name whose stored spelling cannot be read is kept as
+    // given and noted, so the record is rejected if that spelling would matter.
+    let mut unknown: Vec<PathBuf> = Vec::new();
+    let directory = known_dir(
+        &fs::canonicalize(parent).map_err(|e| vec![e.to_string()])?,
+        &mut unknown,
+    );
+    let given = path.file_name().unwrap_or_default();
     let name = if listed {
         given.to_owned()
     } else {
-        entry_name(&directory, given, &expected)
+        entry_name(&directory, given).unwrap_or_else(|| {
+            unknown.push(directory.join(given));
+            given.to_owned()
+        })
     };
     let entry = directory.join(&name);
     let linked = fs::symlink_metadata(&entry).is_ok_and(|m| m.file_type().is_symlink());
@@ -513,8 +519,11 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
         let target = fs::canonicalize(path).map_err(|e| vec![e.to_string()])?;
         match (target.parent(), target.file_name()) {
             (Some(up), Some(file)) => {
-                let up = listed_dir(up);
-                let file = entry_name(&up, file, &expected);
+                let up = known_dir(up, &mut unknown);
+                let file = entry_name(&up, file).unwrap_or_else(|| {
+                    unknown.push(up.join(file));
+                    file.to_owned()
+                });
                 up.join(file)
             }
             _ => target,
@@ -526,7 +535,7 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
     // set's own `claims` or `checks` keeps its kind however the directory is listed.
     let given_path = match path.parent() {
         _ if listed => path.to_owned(),
-        Some(p) if !p.as_os_str().is_empty() => listed_dir(p).join(&name),
+        Some(p) if !p.as_os_str().is_empty() => known_dir(p, &mut unknown).join(&name),
         _ => PathBuf::from(&name),
     };
     let locations: Vec<&Path> = [
@@ -539,6 +548,19 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
     .collect();
     // Once either name sits in a records directory, every name must be `<id>.yaml`.
     let in_layout = locations.iter().any(|l| reserved_kind(l).is_some());
+    let unknown: Vec<String> = unknown
+        .iter()
+        .filter(|at| in_layout || reserved_name(at))
+        .map(|at| {
+            format!(
+                "cannot list the directory holding {} to check its stored name",
+                at.display()
+            )
+        })
+        .collect();
+    if !unknown.is_empty() {
+        return Err(unknown);
+    }
     let mut problems = Vec::new();
     for location in locations {
         for problem in layout_problems(&record, location, in_layout) {
@@ -553,75 +575,97 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
     Ok(record)
 }
 
-/// The name `directory` lists for the entry spelled `given`. Where the directory cannot be
-/// listed, the `expected` names it may stand for are tried instead, so a caller's spelling
-/// gives the same result as the stored one.
-fn entry_name(directory: &Path, given: &OsStr, expected: &[&OsStr]) -> OsString {
+/// The name `directory` lists for the entry spelled `given`, or `None` when the directory
+/// cannot be listed or lists no single name for it.
+fn entry_name(directory: &Path, given: &OsStr) -> Option<OsString> {
     let Ok(target) = fs::symlink_metadata(directory.join(given)) else {
-        return given.to_owned();
+        return Some(given.to_owned());
     };
-    let folded = |name: &OsStr| name.to_str().map(str::to_lowercase);
-    let names: Vec<OsString> = match fs::read_dir(directory) {
-        Ok(entries) => entries.flatten().map(|e| e.file_name()).collect(),
-        Err(_) => expected
-            .iter()
-            .filter(|name| folded(name).is_some() && folded(name) == folded(given))
-            .map(|name| name.to_os_string())
-            .collect(),
-    };
+    let names: Vec<OsString> = fs::read_dir(directory)
+        .ok()?
+        .map(|e| e.map(|e| e.file_name()))
+        .collect::<Result<_, _>>()
+        .ok()?;
     pick_entry(names, given, |name| {
-        fs::symlink_metadata(directory.join(name)).is_ok_and(|m| same_file(&m, &target))
+        same_entry(&directory.join(name), name, given, &target)
     })
 }
 
-/// `dir` with its last component spelled as its parent directory lists it.
-fn listed_dir(dir: &Path) -> PathBuf {
+/// `listed_dir`, noting in `unknown` a directory whose stored spelling cannot be read.
+fn known_dir(dir: &Path, unknown: &mut Vec<PathBuf>) -> PathBuf {
+    listed_dir(dir).unwrap_or_else(|| {
+        unknown.push(dir.to_owned());
+        dir.to_owned()
+    })
+}
+
+/// `dir` with its last component spelled as its parent directory lists it, or `None` when
+/// that spelling cannot be read and could be `claims` or `checks`.
+fn listed_dir(dir: &Path) -> Option<PathBuf> {
     let Some(name) = dir.file_name() else {
-        return dir.to_owned();
+        return Some(dir.to_owned());
     };
     let up = match dir.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    match fs::canonicalize(up) {
-        Ok(up) => dir.with_file_name(entry_name(
-            &up,
-            name,
-            &[OsStr::new("claims"), OsStr::new("checks")],
-        )),
-        Err(_) => dir.to_owned(),
+    let stored = fs::canonicalize(up)
+        .ok()
+        .and_then(|up| entry_name(&up, name));
+    match stored {
+        Some(stored) => Some(dir.with_file_name(stored)),
+        None if reserved_name(dir) => None,
+        None => Some(dir.to_owned()),
     }
 }
 
-/// `given` when listed as is; otherwise the one listed name that is the same file.
-fn pick_entry(names: Vec<OsString>, given: &OsStr, same: impl Fn(&OsStr) -> bool) -> OsString {
+/// Whether the last component of `at` could be spelled `claims` or `checks`.
+fn reserved_name(at: &Path) -> bool {
+    let name = at
+        .file_name()
+        .and_then(OsStr::to_str)
+        .map(str::to_lowercase);
+    matches!(name.as_deref(), Some("claims" | "checks"))
+}
+
+fn folded(name: &OsStr) -> Option<String> {
+    name.to_str().map(str::to_lowercase)
+}
+
+/// `given` when listed as is; otherwise the one listed name that is the same file, or among
+/// hard links to it the one spelled like `given`.
+fn pick_entry(
+    names: Vec<OsString>,
+    given: &OsStr,
+    same: impl Fn(&OsStr) -> bool,
+) -> Option<OsString> {
     if names.iter().any(|n| n == given) {
-        return given.to_owned();
+        return Some(given.to_owned());
     }
     let matches: Vec<OsString> = names.into_iter().filter(|n| same(n)).collect();
     if let [name] = matches.as_slice() {
-        return name.clone();
+        return Some(name.clone());
     }
-    // Hard links share the file: the requested entry is the one spelled like `given`.
-    let folded = |name: &OsStr| name.to_str().map(str::to_lowercase);
     let mut alike = matches
         .into_iter()
         .filter(|n| folded(n).is_some() && folded(n) == folded(given));
     match (alike.next(), alike.next()) {
-        (Some(name), None) => name,
-        _ => given.to_owned(),
+        (Some(name), None) => Some(name),
+        _ => None,
     }
 }
 
+/// Whether the listed `name` at `at` is the entry the caller spelled `given`: the same inode
+/// on Unix; elsewhere, where no inode is available, the same name ignoring case.
 #[cfg(unix)]
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+fn same_entry(at: &Path, _name: &OsStr, _given: &OsStr, target: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
-    a.dev() == b.dev() && a.ino() == b.ino()
+    fs::symlink_metadata(at).is_ok_and(|m| m.dev() == target.dev() && m.ino() == target.ino())
 }
 
 #[cfg(not(unix))]
-fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
-    false
+fn same_entry(_at: &Path, name: &OsStr, given: &OsStr, _target: &fs::Metadata) -> bool {
+    folded(name).is_some() && folded(name) == folded(given)
 }
 
 /// A letter or digit that renders: excludes the default-ignorable fillers Unicode still
@@ -1360,18 +1404,15 @@ mod tests {
     fn names_are_checked_as_the_directory_lists_them() {
         let names = || vec![OsString::from("a.yaml"), OsString::from("sample.yaml")];
         let ignore_case = |n: &OsStr| n.eq_ignore_ascii_case("SAMPLE.yaml");
+        let pick = |given: &str, same: &dyn Fn(&OsStr) -> bool| {
+            pick_entry(names(), OsStr::new(given), same).map(|n| n.to_string_lossy().into_owned())
+        };
         assert_eq!(
-            pick_entry(names(), OsStr::new("SAMPLE.yaml"), ignore_case),
-            "sample.yaml"
+            pick("SAMPLE.yaml", &ignore_case).as_deref(),
+            Some("sample.yaml")
         );
-        assert_eq!(
-            pick_entry(names(), OsStr::new("a.yaml"), |_| true),
-            "a.yaml"
-        );
-        assert_eq!(
-            pick_entry(names(), OsStr::new("b.yaml"), |_| true),
-            "b.yaml"
-        );
+        assert_eq!(pick("a.yaml", &|_| true).as_deref(), Some("a.yaml"));
+        assert_eq!(pick("b.yaml", &|_| true), None);
         let root = std::env::temp_dir().join(format!("concordance-entry-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("claims")).expect("mkdir");
@@ -1380,10 +1421,9 @@ mod tests {
         assert_eq!(
             entry_name(
                 &root.join("claims"),
-                OsStr::new("widget.release-checks-pass.yaml"),
-                &[]
+                OsStr::new("widget.release-checks-pass.yaml")
             ),
-            "widget.release-checks-pass.yaml"
+            Some("widget.release-checks-pass.yaml".into())
         );
         let _ = fs::remove_dir_all(&root);
     }
@@ -1987,41 +2027,50 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("concordance-unlisted-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("claims")).expect("mkdir");
+        for directory in ["claims", "plain"] {
+            fs::create_dir_all(root.join(directory)).expect("mkdir");
+        }
         let id = "widget.release-checks-pass";
         fs::write(root.join(format!("claims/{id}.yaml")), CLAIM).expect("write");
-        fs::write(root.join("claims/wrong.yaml"), CLAIM).expect("write");
-        let search_only = fs::Permissions::from_mode(0o111);
-        fs::set_permissions(root.join("claims"), search_only).expect("chmod");
+        fs::write(root.join("plain/any.yaml"), CLAIM).expect("write");
+        for directory in ["claims", "plain"] {
+            let search_only = fs::Permissions::from_mode(0o111);
+            fs::set_permissions(root.join(directory), search_only).expect("chmod");
+        }
         let listable = fs::read_dir(root.join("claims")).is_ok();
         let exact = load(root.join(format!("claims/{id}.yaml")));
-        let wrong = load(root.join("claims/wrong.yaml"));
         let upper = root.join(format!("claims/{}.yaml", id.to_uppercase()));
         let folded = upper.exists().then(|| load(&upper));
-        fs::set_permissions(root.join("claims"), fs::Permissions::from_mode(0o755)).expect("chmod");
+        let plain = load(root.join("plain/any.yaml"));
+        for directory in ["claims", "plain"] {
+            let open = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(root.join(directory), open).expect("chmod");
+        }
         fs::remove_dir_all(&root).expect("cleanup");
-        assert!(exact.is_ok(), "{exact:?}");
-        assert!(wrong.is_err());
+        assert!(plain.is_ok(), "{plain:?}");
+        if listable {
+            return;
+        }
+        let text = exact.expect_err("unlistable").join("\n");
+        assert!(text.contains("cannot list"), "{text}");
         if let Some(folded) = folded {
-            assert!(folded.is_ok() || listable, "{folded:?}");
+            assert_eq!(
+                folded.expect_err("unlistable").join("\n"),
+                text.replace(id, &id.to_uppercase())
+            );
         }
     }
 
     #[test]
     fn a_hard_linked_record_is_read_under_its_requested_name() {
         let names = || vec![OsString::from(".alpha.yaml"), OsString::from("alpha.yaml")];
-        assert_eq!(
-            pick_entry(names(), OsStr::new("ALPHA.yaml"), |_| true),
-            "alpha.yaml"
-        );
-        assert_eq!(
-            pick_entry(names(), OsStr::new(".ALPHA.yaml"), |_| true),
-            ".alpha.yaml"
-        );
-        assert_eq!(
-            pick_entry(names(), OsStr::new("beta.yaml"), |_| true),
-            "beta.yaml"
-        );
+        let pick = |given: &str| {
+            pick_entry(names(), OsStr::new(given), |_| true)
+                .map(|n| n.to_string_lossy().into_owned())
+        };
+        assert_eq!(pick("ALPHA.yaml").as_deref(), Some("alpha.yaml"));
+        assert_eq!(pick(".ALPHA.yaml").as_deref(), Some(".alpha.yaml"));
+        assert_eq!(pick("beta.yaml"), None);
     }
 
     #[cfg(unix)]
