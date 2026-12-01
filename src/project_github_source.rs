@@ -1,0 +1,555 @@
+//! Read-only source observations from one GitHub PR. These are not verified records.
+
+use crate::{fail, Result};
+use serde::{de::DeserializeOwned, Deserialize};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+const PAGE_SIZE: usize = 100;
+const MAX_PAGES: usize = 10;
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Revision {
+    /// Use the merge commit of a merged PR, or the head of an unmerged PR.
+    #[default]
+    Auto,
+    Head,
+    Merge,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Account {
+    pub id: u64,
+    pub login: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IssueComment {
+    pub id: u64,
+    pub user: Option<Account>,
+    pub body: String,
+    pub html_url: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Review {
+    pub id: u64,
+    pub user: Option<Account>,
+    pub body: Option<String>,
+    pub state: String,
+    pub commit_id: String,
+    pub html_url: String,
+    pub submitted_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct InlineComment {
+    pub id: u64,
+    pub user: Option<Account>,
+    pub body: String,
+    pub html_url: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub pull_request_review_id: Option<u64>,
+    pub in_reply_to_id: Option<u64>,
+    pub path: String,
+    pub diff_hunk: String,
+    pub commit_id: String,
+    pub original_commit_id: String,
+    pub line: Option<u64>,
+    pub original_line: Option<u64>,
+    pub side: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CheckRun {
+    pub id: u64,
+    pub head_sha: String,
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub html_url: Option<String>,
+    pub details_url: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+    pub app: Option<CheckApp>,
+    pub output: CheckOutput,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CheckApp {
+    pub id: u64,
+    pub slug: Option<String>,
+    pub owner: Option<Account>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CheckOutput {
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Snapshot {
+    pub repository: String,
+    pub repository_id: u64,
+    pub number: u32,
+    pub pull_id: u64,
+    pub author: Option<Account>,
+    pub title: String,
+    pub body: Option<String>,
+    pub html_url: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub merged: bool,
+    pub head_sha: String,
+    /// The API may report a test merge SHA for an unmerged PR.
+    pub merge_commit_sha: Option<String>,
+    pub selected_sha: String,
+    pub issue_comments: Vec<IssueComment>,
+    pub reviews: Vec<Review>,
+    pub inline_comments: Vec<InlineComment>,
+    pub check_runs: Vec<CheckRun>,
+}
+
+#[derive(Deserialize)]
+struct Pull {
+    id: u64,
+    number: u32,
+    user: Option<Account>,
+    title: String,
+    body: Option<String>,
+    html_url: String,
+    created_at: String,
+    updated_at: String,
+    merged: bool,
+    head: Head,
+    merge_commit_sha: Option<String>,
+    base: Base,
+}
+
+#[derive(Deserialize)]
+struct Head {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct Base {
+    repo: Repository,
+}
+
+#[derive(Deserialize)]
+struct Repository {
+    id: u64,
+    full_name: String,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    repository: String,
+    number: u32,
+    #[serde(default)]
+    revision: Revision,
+}
+
+impl Target {
+    fn validate(&self) -> Result<()> {
+        let valid_segment = |s: &str| {
+            s.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && !s.contains("..")
+                && !s.ends_with('.')
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+        };
+        if self.number == 0
+            || self.repository.len() > 128
+            || !self
+                .repository
+                .split_once('/')
+                .is_some_and(|(owner, repo)| valid_segment(owner) && valid_segment(repo))
+        {
+            return fail("expected one GitHub owner/repo and a positive PR number");
+        }
+        Ok(())
+    }
+
+    fn validate_pull(&self, pull: &Pull) -> Result<()> {
+        if pull.number != self.number
+            || !pull
+                .base
+                .repo
+                .full_name
+                .eq_ignore_ascii_case(&self.repository)
+        {
+            return fail("GitHub pull response does not match the requested repository and number");
+        }
+        let valid_sha = |sha: &str| {
+            matches!(sha.len(), 40 | 64)
+                && sha
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        };
+        if !valid_sha(&pull.head.sha)
+            || pull
+                .merge_commit_sha
+                .as_deref()
+                .is_some_and(|sha| !valid_sha(sha))
+        {
+            return fail("GitHub pull response does not contain full revision SHAs");
+        }
+        Ok(())
+    }
+
+    fn selected_sha<'a>(&self, pull: &'a Pull) -> Result<&'a str> {
+        match self.revision {
+            Revision::Head => Ok(&pull.head.sha),
+            Revision::Auto if !pull.merged => Ok(&pull.head.sha),
+            Revision::Auto | Revision::Merge if pull.merged => pull
+                .merge_commit_sha
+                .as_deref()
+                .ok_or_else(|| "merged GitHub pull has no merge commit SHA".into()),
+            _ => fail("merge revision requested for an unmerged GitHub pull"),
+        }
+    }
+}
+
+/// Fetch via the local GitHub CLI. Uses its configured credentials, never a shell.
+pub fn fetch(repository: &str, number: u32, revision: Revision) -> Result<Snapshot> {
+    let target = Target {
+        repository: repository.into(),
+        number,
+        revision,
+    };
+    collect(target, |_, endpoint| gh_get(endpoint))
+}
+
+/// Read saved JSON response bodies, applying the same validation as a live fetch.
+pub fn replay(directory: impl AsRef<Path>) -> Result<Snapshot> {
+    let directory = directory.as_ref();
+    let read = |name: &str| {
+        let path = directory.join(name);
+        if !fs::metadata(&path)?.is_file() {
+            return fail("fixture response must be a regular file");
+        }
+        bounded_read(File::open(path)?)
+    };
+    let target = response("snapshot.json", read("snapshot.json"))?;
+    collect(target, |name, _| read(name))
+}
+
+fn bounded_read(reader: impl Read) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_RESPONSE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        return fail("GitHub response exceeds the 2 MiB limit");
+    }
+    Ok(bytes)
+}
+
+fn gh_get(endpoint: &str) -> Result<Vec<u8>> {
+    let mut child = Command::new("gh")
+        .args([
+            "api",
+            "--method",
+            "GET",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "X-GitHub-Api-Version: 2022-11-28",
+            endpoint,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let bytes = bounded_read(child.stdout.take().expect("stdout was piped"));
+    if bytes.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let bytes = bytes?;
+    if !status.success() {
+        return fail(format!("gh api GET {endpoint} exited with {status}"));
+    }
+    Ok(bytes)
+}
+
+fn response<T: DeserializeOwned>(name: &str, bytes: Result<Vec<u8>>) -> Result<T> {
+    let bytes = bytes.map_err(|e| format!("failed to fetch {name}: {e}"))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid GitHub response {name}: {e}").into())
+}
+
+type Reader<'a> = dyn FnMut(&str, &str) -> Result<Vec<u8>> + 'a;
+
+fn pages<T, P: DeserializeOwned>(
+    read: &mut Reader<'_>,
+    name: &str,
+    endpoint: &str,
+    mut unpack: impl FnMut(P) -> Result<(Vec<T>, Option<usize>)>,
+) -> Result<Vec<T>> {
+    let mut items = Vec::new();
+    let mut expected = None;
+    let separator = if endpoint.contains('?') { '&' } else { '?' };
+    for page in 1..=MAX_PAGES {
+        let file = format!("{name}-{page}.json");
+        let url = format!("{endpoint}{separator}per_page={PAGE_SIZE}&page={page}");
+        let (batch, total_count) = unpack(response(&file, read(&file, &url))?)?;
+        let page_len = batch.len();
+        if page_len > PAGE_SIZE {
+            return fail(format!("GitHub {name} page exceeds {PAGE_SIZE} items"));
+        }
+        if let Some(count) = total_count {
+            if count > PAGE_SIZE * MAX_PAGES {
+                return fail(format!("GitHub {name} exceeds the {MAX_PAGES}-page limit"));
+            }
+            if expected.replace(count).is_some_and(|prior| prior != count) {
+                return fail(format!(
+                    "GitHub {name} total_count changed during collection"
+                ));
+            }
+        }
+        items.extend(batch);
+        if let Some(count) = expected {
+            if items.len() > count || (page_len < PAGE_SIZE && items.len() < count) {
+                return fail(format!("GitHub {name} pages disagree with total_count"));
+            }
+            if items.len() == count {
+                return Ok(items);
+            }
+        } else if page_len < PAGE_SIZE {
+            return Ok(items);
+        }
+    }
+    fail(format!(
+        "GitHub {name} reached the {MAX_PAGES}-page limit before collection was complete"
+    ))
+}
+
+#[derive(Deserialize)]
+struct CheckPage {
+    total_count: usize,
+    check_runs: Vec<CheckRun>,
+}
+
+fn collect(
+    target: Target,
+    mut read: impl FnMut(&str, &str) -> Result<Vec<u8>>,
+) -> Result<Snapshot> {
+    target.validate()?;
+    let root = format!("repos/{}", target.repository);
+    let pull_path = format!("{root}/pulls/{}", target.number);
+    let pull: Pull = response("pull-start.json", read("pull-start.json", &pull_path))?;
+    target.validate_pull(&pull)?;
+    let selected_sha = target.selected_sha(&pull)?.to_owned();
+
+    let issue_comments = pages(
+        &mut read,
+        "issue-comments",
+        &format!("{root}/issues/{}/comments", target.number),
+        |batch| Ok((batch, None)),
+    )?;
+    let reviews = pages(
+        &mut read,
+        "reviews",
+        &format!("{pull_path}/reviews"),
+        |batch| Ok((batch, None)),
+    )?;
+    let inline_comments = pages(
+        &mut read,
+        "inline-comments",
+        &format!("{pull_path}/comments"),
+        |batch| Ok((batch, None)),
+    )?;
+    let check_runs = pages(
+        &mut read,
+        "check-runs",
+        &format!("{root}/commits/{selected_sha}/check-runs?filter=all"),
+        |page: CheckPage| {
+            for run in &page.check_runs {
+                if run.head_sha != selected_sha {
+                    return fail(format!(
+                        "GitHub check run {} head SHA does not match the selected commit",
+                        run.id
+                    ));
+                }
+            }
+            Ok((page.check_runs, Some(page.total_count)))
+        },
+    )?;
+
+    let after: Pull = response("pull-end.json", read("pull-end.json", &pull_path))?;
+    target.validate_pull(&after)?;
+    if pull.id != after.id || pull.base.repo.id != after.base.repo.id {
+        return fail("GitHub pull identity changed during collection");
+    }
+    if pull.head.sha != after.head.sha {
+        return fail("GitHub pull head changed during collection");
+    }
+    if pull.merged != after.merged
+        || (pull.merged && pull.merge_commit_sha != after.merge_commit_sha)
+    {
+        return fail("GitHub pull merge revision changed during collection");
+    }
+
+    Ok(Snapshot {
+        repository: pull.base.repo.full_name,
+        repository_id: pull.base.repo.id,
+        number: pull.number,
+        pull_id: pull.id,
+        author: pull.user,
+        title: pull.title,
+        body: pull.body,
+        html_url: pull.html_url,
+        created_at: pull.created_at,
+        updated_at: pull.updated_at,
+        merged: pull.merged,
+        head_sha: pull.head.sha,
+        merge_commit_sha: pull.merge_commit_sha,
+        selected_sha,
+        issue_comments,
+        reviews,
+        inline_comments,
+        check_runs,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use std::path::PathBuf;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("examples/github-snapshots")
+            .join(name)
+    }
+
+    fn merged_with(
+        mut read: impl FnMut(&str, &str) -> Option<Result<Vec<u8>>>,
+    ) -> Result<Snapshot> {
+        let directory = fixture("merged");
+        let target = serde_json::from_reader(File::open(directory.join("snapshot.json"))?)?;
+        collect(target, |file, url| {
+            read(file, url).unwrap_or_else(|| Ok(fs::read(directory.join(file))?))
+        })
+    }
+
+    #[test]
+    fn replays_both_fixtures() -> Result<()> {
+        let snapshot = replay(fixture("merged"))?;
+        assert!(snapshot.merged);
+        assert_eq!(snapshot.pull_id, 2001);
+        assert_eq!(snapshot.repository_id, 3001);
+        assert_eq!(snapshot.author.map(|user| user.id), Some(1001));
+        assert_eq!(snapshot.number, 17);
+        assert_eq!(
+            snapshot.merge_commit_sha.as_deref(),
+            Some(snapshot.selected_sha.as_str())
+        );
+        assert_ne!(snapshot.head_sha, snapshot.selected_sha);
+        assert_eq!(snapshot.check_runs[0].head_sha, snapshot.selected_sha);
+        assert_eq!(snapshot.check_runs[0].id, 7001);
+        assert_eq!(snapshot.issue_comments[0].id, 4001);
+        assert_eq!(snapshot.reviews[0].id, 5001);
+        assert_eq!(snapshot.inline_comments[0].id, 6001);
+        assert_eq!(
+            snapshot.inline_comments[0].pull_request_review_id,
+            Some(5001)
+        );
+        assert!(replay(fixture("wrong-check-head"))
+            .expect_err("different check SHA must be rejected")
+            .to_string()
+            .contains("head SHA does not match the selected commit"));
+        Ok(())
+    }
+
+    #[test]
+    fn pagination_stops_at_bound_and_rejects_truncation() -> Result<()> {
+        let mut requests = Vec::new();
+        let page = serde_json::to_vec(&vec![1_u64; PAGE_SIZE])?;
+        let error = pages(
+            &mut |_, url| {
+                requests.push(url.to_owned());
+                Ok(page.clone())
+            },
+            "items",
+            "items",
+            |batch: Vec<u64>| Ok((batch, None)),
+        )
+        .expect_err("a full last page does not prove the collection ended");
+        assert!(error.to_string().contains("10-page limit"));
+        assert_eq!(requests.len(), MAX_PAGES);
+        assert_eq!(requests[0], "items?per_page=100&page=1");
+        assert_eq!(requests[MAX_PAGES - 1], "items?per_page=100&page=10");
+        Ok(())
+    }
+
+    #[test]
+    fn missing_check_head_is_rejected() {
+        let error = merged_with(|name, _| {
+            (name == "check-runs-1.json").then(|| {
+                let file = File::open(fixture("merged").join(name))?;
+                let mut page: Value = serde_json::from_reader(file)?;
+                page["check_runs"][0]
+                    .as_object_mut()
+                    .expect("check run is an object")
+                    .remove("head_sha");
+                Ok(serde_json::to_vec(&page)?)
+            })
+        })
+        .expect_err("a check without a SHA must be rejected");
+        assert!(error.to_string().contains("head_sha"));
+    }
+
+    #[test]
+    fn fetch_error_is_distinct_from_empty_collection() -> Result<()> {
+        let empty =
+            merged_with(|name, _| (name == "issue-comments-1.json").then(|| Ok(b"[]".to_vec())))?;
+        assert!(empty.issue_comments.is_empty());
+
+        let error = merged_with(|name, _| {
+            (name == "issue-comments-1.json").then(|| fail("test fetch failed"))
+        })
+        .expect_err("failed requests must not become empty collections");
+        assert!(error
+            .to_string()
+            .contains("failed to fetch issue-comments-1.json"));
+        Ok(())
+    }
+
+    #[test]
+    fn checks_use_selected_commit_and_a_moving_head_is_rejected() {
+        let mut checked_commit = false;
+        let error = merged_with(|name, endpoint| {
+            if name == "check-runs-1.json" {
+                assert_eq!(
+                    endpoint,
+                    "repos/example-org/example-repo/commits/abcdef1234567890abcdef1234567890abcdef12/check-runs?filter=all&per_page=100&page=1"
+                );
+                checked_commit = true;
+            }
+            (name == "pull-end.json").then(|| {
+                let file = File::open(fixture("merged").join(name))?;
+                let mut pull: Value = serde_json::from_reader(file)?;
+                pull["head"]["sha"] = Value::String("9".repeat(40));
+                Ok(serde_json::to_vec(&pull)?)
+            })
+        })
+        .expect_err("a moving head must be rejected even when collecting merge checks");
+        assert!(checked_commit);
+        assert!(error
+            .to_string()
+            .contains("pull head changed during collection"));
+    }
+}

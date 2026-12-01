@@ -1,0 +1,14 @@
+[
+  {
+    "id": 5001,
+    "user": {
+      "id": 1002,
+      "login": "example-reviewer"
+    },
+    "body": "The example matches the current usage.",
+    "state": "APPROVED",
+    "commit_id": "1234567890abcdef1234567890abcdef12345678",
+    "html_url": "/example-org/example-repo/pull/17#pullrequestreview-5001",
+    "submitted_at": "2025-01-01T12:00:00Z"
+  }
+]

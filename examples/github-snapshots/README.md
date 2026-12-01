@@ -1,0 +1,42 @@
+# GitHub snapshot example
+
+Read a single PR with an authenticated GitHub CLI:
+
+```sh
+cargo run --locked --example github_snapshot -- --repo example-org/example-repo --pr 17 --revision auto
+```
+
+Replace the repository and PR number with your target. `auto` selects the merge
+commit for a merged PR and the head otherwise. `head` always selects the PR head;
+`merge` requires a merged PR. The adapter collects check runs for the full
+selected SHA (including reruns) and rejects a run with a missing or different
+head SHA. It reads the PR before and after collecting the pages to detect a
+changed head or merge revision. This is not an atomic view of comment edits or
+check status updates.
+
+Replay the synthetic cases without GitHub CLI access:
+
+```sh
+cargo run --locked --example github_snapshot -- --fixture examples/github-snapshots/merged
+cargo run --locked --example github_snapshot -- --fixture examples/github-snapshots/wrong-check-head
+```
+
+Both fixtures use invented source data. The first should exit 0; the second
+differs only in the check run's head SHA, which points to the PR head instead
+of the selected merge commit, and should exit nonzero.
+
+To replay saved response bodies, create a directory with these files:
+
+| File | Contents |
+| --- | --- |
+| `snapshot.json` | Target: `repository` (`owner/repo`), positive `number`, optional `revision` (`auto`, `head`, or `merge`) |
+| `pull-start.json`, `pull-end.json` | PR responses taken before and after fetching the collections |
+| `issue-comments-N.json` | Issue comment array |
+| `reviews-N.json` | Pull request review array |
+| `inline-comments-N.json` | Pull request review comment array |
+| `check-runs-N.json` | Check runs response for the selected commit (`filter=all`) |
+
+Start `N` at 1 and request `per_page=100`, up to ten pages per collection.
+An array collection ends with a page of fewer than 100 items; check runs also
+use the response's `total_count`. Save empty responses too; a missing page is
+an error, not an empty result. Each response may contain at most 2 MiB.

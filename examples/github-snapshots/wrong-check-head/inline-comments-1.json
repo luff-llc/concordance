@@ -1,0 +1,22 @@
+[
+  {
+    "id": 6001,
+    "user": {
+      "id": 1002,
+      "login": "example-reviewer"
+    },
+    "body": "This demonstrates the required argument.",
+    "html_url": "/example-org/example-repo/pull/17#discussion_r6001",
+    "created_at": "2025-01-01T12:00:00Z",
+    "updated_at": "2025-01-01T12:00:00Z",
+    "pull_request_review_id": 5001,
+    "in_reply_to_id": null,
+    "path": "guide.md",
+    "diff_hunk": "@@ -2 +2 @@\n-Run the example.\n+Run the example with its input.",
+    "commit_id": "1234567890abcdef1234567890abcdef12345678",
+    "original_commit_id": "1234567890abcdef1234567890abcdef12345678",
+    "line": 2,
+    "original_line": 2,
+    "side": "RIGHT"
+  }
+]

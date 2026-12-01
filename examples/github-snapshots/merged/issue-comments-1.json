@@ -1,0 +1,13 @@
+[
+  {
+    "id": 4001,
+    "user": {
+      "id": 1001,
+      "login": "example-author"
+    },
+    "body": "I ran the usage examples at the PR head.",
+    "html_url": "/example-org/example-repo/pull/17#issuecomment-4001",
+    "created_at": "2025-01-01T12:00:00Z",
+    "updated_at": "2025-01-01T12:00:00Z"
+  }
+]
