@@ -15,7 +15,7 @@
     "text": {
       "type": "string",
       "minLength": 1,
-      "pattern": "\\S"
+      "pattern": "[^\\s\\u0085\\uFEFF]"
     },
     "texts": {
       "type": "array",

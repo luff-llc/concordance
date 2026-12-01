@@ -449,7 +449,7 @@ fn check_attribution(at: &str, a: &Attribution, problems: &mut Problems) {
         ("source.system", Some(&a.source.system)),
         ("source.account", Some(&a.source.account)),
     ] {
-        if value.is_some_and(|v| v.trim().is_empty()) {
+        if value.is_some_and(|v| schema::blank_text(v)) {
             problems.push(format!(
                 "{at}.{field}: blank; write \"{UNKNOWN}\" when it is not known"
             ));
@@ -640,9 +640,16 @@ fn check_step(at: &str, step: &Step, problems: &mut Problems) {
     if step
         .argv
         .first()
-        .is_some_and(|program| program.trim().is_empty())
+        .is_some_and(|program| schema::blank_text(program))
     {
         problems.push(format!("{at}.argv[0]: empty program"));
+    }
+    for (i, arg) in step.argv.iter().enumerate() {
+        if arg.contains('\0') {
+            problems.push(format!(
+                "{at}.argv[{i}]: contains NUL, so the command could not have run"
+            ));
+        }
     }
     for (field, present, allowed) in [
         ("journey", step.journey.is_some(), Method::Journey),
@@ -658,7 +665,10 @@ fn check_step(at: &str, step: &Step, problems: &mut Problems) {
         if !schema::names_evidence(journey) || !named(path) {
             problems.push(format!("{at}.journey: needs a file path"));
         }
-        if !journey.split_once('#').is_some_and(|(_, test)| named(test)) {
+        if !journey
+            .split_once('#')
+            .is_some_and(|(_, test)| named(crate::Anchor::symbol_name(test)))
+        {
             problems.push(format!(
                 "{at}.journey: needs a test name after # (path#Suite.test)"
             ));
@@ -729,7 +739,11 @@ fn check_check(check: &Check, problems: &mut Problems) {
         }
     }
     for (at, environment) in environments {
-        if environment.tools.keys().any(|name| name.trim().is_empty()) {
+        if environment
+            .tools
+            .keys()
+            .any(|name| schema::blank_text(name))
+        {
             problems.push(format!("{at}.tools: blank tool name"));
         }
     }
@@ -869,8 +883,8 @@ pub fn assess(claim: &Claim, check: &Check) -> Result<Assessment, Problems> {
         .collect();
     let outcome = Outcome::combine(units.values().copied());
     let (checker, author) = (&check.attribution.author.id, &claim.attribution.author.id);
-    let independent = !checker.trim().is_empty()
-        && !author.trim().is_empty()
+    let independent = !schema::blank_text(checker)
+        && !schema::blank_text(author)
         && !schema::same_identity(checker, author)
         && !schema::same_identity(checker, UNKNOWN)
         && !schema::same_identity(author, UNKNOWN);
@@ -1276,6 +1290,28 @@ mod tests {
     }
 
     #[test]
+    fn nul_arguments_and_bom_text_are_rejected() {
+        let step: Step = serde_yaml::from_str(
+            "method: command\nargv: [test, \"a\\0b\", \"\"]\nexit_code: 0\noutcome: passed\nevidence: [{kind: file, ref: log.txt}]\n",
+        )
+        .expect("step");
+        let mut found = Vec::new();
+        check_step("$", &step, &mut found);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("argv[1]: contains NUL"), "{found:?}");
+        for blank in ["\u{FEFF}", "\u{0085}", " \u{FEFF}\t"] {
+            assert!(schema::blank_text(blank), "{blank:?}");
+        }
+        assert!(!schema::blank_text("\u{200B}x"));
+        let text = problems(&edit(
+            CLAIM,
+            "statement: >-\n  Every release check of the widget project passes at\n  34ef75b242c7a9c3d156b9cabed43b83eadc783e.\n",
+            "statement: \"\\uFEFF\"\n",
+        ));
+        assert!(text.contains("statement"), "{text}");
+    }
+
+    #[test]
     fn journey_anchors_name_a_test() {
         let step = |journey: &str| -> Problems {
             let step: Step = serde_yaml::from_str(&format!(
@@ -1296,6 +1332,7 @@ mod tests {
             "tests/a.rs",
             "\"tests/a.rs#\u{200B}\"",
             "\"tests/a.rs#\u{3164}\"",
+            "suite.rs#Suite.",
         ] {
             assert!(
                 step(journey).join("\n").contains("needs a test name"),

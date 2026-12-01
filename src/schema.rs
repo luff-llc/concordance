@@ -42,6 +42,12 @@ pub fn exact_commit(s: &str) -> bool {
 
 /// Whether two IDs name the same person or agent, ignoring surrounding space and Unicode case
 /// (`ß`, `ẞ` and `SS` match; `ſ` matches `s`). It errs toward "same": `ı` matches `I`.
+/// Record text with nothing but whitespace: Unicode `White_Space` plus U+FEFF. The
+/// published pattern `[^\s\u0085\uFEFF]` gives the same set under ECMAScript `\s`.
+pub fn blank_text(s: &str) -> bool {
+    s.chars().all(|c| c.is_whitespace() || c == '\u{FEFF}')
+}
+
 pub fn same_identity(a: &str, b: &str) -> bool {
     let fold = |s: &str| s.trim().to_lowercase().to_uppercase().to_lowercase();
     fold(a) == fold(b)
@@ -273,7 +279,7 @@ fn check(
                     "commit (a full 40- or 64-character lowercase SHA, never an abbreviation)",
                 ),
                 Some(r"^[0-9a-f]{64}$") => (lowercase_hex(text, &[64]), "SHA-256 digest"),
-                Some(r"\S") => (!text.trim().is_empty(), "text: all whitespace"),
+                Some(r"[^\s\u0085\uFEFF]") => (!blank_text(text), "text: all whitespace"),
                 _ => return fail("unsupported schema pattern"),
             };
             if !valid {
