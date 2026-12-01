@@ -370,10 +370,15 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
     // Only a link has a listed name of its own; otherwise the canonical name is the file's
     // real spelling, even where the filesystem ignores case.
     let linked = fs::symlink_metadata(&listed).is_ok_and(|m| m.file_type().is_symlink());
-    let locations: Vec<&Path> = [linked.then_some(listed.as_path()), Some(full.as_path())]
-        .into_iter()
-        .flatten()
-        .collect();
+    // The path as given keeps a linked `claims` or `checks` directory's kind.
+    let locations: Vec<&Path> = [
+        Some(path),
+        linked.then_some(listed.as_path()),
+        Some(full.as_path()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     // Once either name sits in a records directory, every name must be `<id>.yaml`.
     let in_layout = locations.iter().any(|l| reserved_kind(l).is_some());
     let mut problems = Vec::new();
@@ -483,38 +488,56 @@ fn check_evidence(at: &str, evidence: &[Evidence], problems: &mut Problems) {
                 problems.push(format!("{at}.{field}: not used by this kind of evidence"));
             }
         }
-        if e.kind == EvidenceKind::Url && !has_scheme(&e.reference) {
-            problems.push(format!("{at}.ref: a url reference needs a scheme"));
+        if let Some(problem) = (e.kind == EvidenceKind::Url)
+            .then(|| url_problem(&e.reference))
+            .flatten()
+        {
+            problems.push(format!("{at}.ref: {problem}"));
         }
     }
 }
 
+const HOST: &str = "an http(s) url needs a valid host";
+
 /// `scheme:rest` with an RFC 3986 scheme and something after it; `http` and `https`
 /// also need a host.
 fn has_scheme(url: &str) -> bool {
-    !url.contains(char::is_whitespace)
-        && url.split_once(':').is_some_and(|(scheme, rest)| {
-            let web = scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
-            scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-                && scheme
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-                && !rest.is_empty()
-                && (!web
-                    || rest
-                        .strip_prefix("//")
-                        .and_then(|r| r.split(['/', '?', '#']).next())
-                        .and_then(|authority| authority.rsplit('@').next())
-                        .is_some_and(valid_host_port))
-        })
+    url_problem(url).is_none()
+}
+
+/// What is wrong with a url reference, if anything.
+fn url_problem(url: &str) -> Option<&'static str> {
+    if url.contains(char::is_whitespace) {
+        return Some("a url reference cannot contain whitespace");
+    }
+    let Some((scheme, rest)) = url.split_once(':').filter(|(scheme, rest)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            && !rest.is_empty()
+    }) else {
+        return Some("a url reference needs a scheme");
+    };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return None;
+    }
+    match rest
+        .strip_prefix("//")
+        .and_then(|r| r.split(['/', '?', '#']).next())
+        .and_then(|authority| authority.rsplit('@').next())
+    {
+        Some(host_port) => host_port_problem(host_port),
+        None => Some(HOST),
+    }
 }
 
 /// An RFC 3986 `host [":" port]`: a bracketed IPv6 or IPvFuture literal, or a nonempty
 /// registered name or IPv4 address.
-fn valid_host_port(authority: &str) -> bool {
+fn host_port_problem(authority: &str) -> Option<&'static str> {
     let (host, port) = if let Some(literal) = authority.strip_prefix('[') {
         let Some((inner, rest)) = literal.split_once(']') else {
-            return false;
+            return Some(HOST);
         };
         let future = inner
             .strip_prefix(['v', 'V'])
@@ -528,13 +551,13 @@ fn valid_host_port(authority: &str) -> bool {
                         .all(|c| unreserved(c) || sub_delim(c) || c == ':')
             });
         if !future && inner.parse::<std::net::Ipv6Addr>().is_err() {
-            return false;
+            return Some(HOST);
         }
         match rest {
-            "" => return true,
+            "" => return None,
             _ => match rest.strip_prefix(':') {
                 Some(port) => ("[]", port),
-                None => return false,
+                None => return Some(HOST),
             },
         }
     } else {
@@ -550,11 +573,17 @@ fn valid_host_port(authority: &str) -> bool {
             };
         }
         if host.is_empty() || !name {
-            return false;
+            return Some(HOST);
         }
         (host, port)
     };
-    !host.is_empty() && port.chars().all(|c| c.is_ascii_digit())
+    if host.is_empty() {
+        Some(HOST)
+    } else if !port.chars().all(|c| c.is_ascii_digit()) {
+        Some("an http(s) url port must be digits")
+    } else {
+        None
+    }
 }
 
 fn unreserved(c: char) -> bool {
@@ -1256,6 +1285,19 @@ mod tests {
         ] {
             assert!(has_scheme(valid), "{valid}");
         }
+        assert_eq!(url_problem("https://[]/log"), Some(HOST));
+        assert_eq!(
+            url_problem("https://example.org:80a/a"),
+            Some("an http(s) url port must be digits")
+        );
+        assert_eq!(
+            url_problem("example.org/a"),
+            Some("a url reference needs a scheme")
+        );
+        assert_eq!(
+            url_problem("https:// /log"),
+            Some("a url reference cannot contain whitespace")
+        );
         for invalid in [
             "://example.org",
             "example.org/a",
@@ -1457,6 +1499,54 @@ mod tests {
             text.contains(&format!("file must be named {id}.yaml")),
             "{text}"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn record_set_checks_targets_through_a_linked_directory() {
+        let root = std::env::temp_dir().join(format!("concordance-dirlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for directory in ["store", "objects"] {
+            fs::create_dir_all(root.join(directory)).expect("mkdir");
+        }
+        let id = "widget.release-checks-pass";
+        std::os::unix::fs::symlink(root.join("store"), root.join("claims")).expect("link");
+        fs::write(root.join(format!("objects/{id}.yaml")), CLAIM).expect("write");
+        std::os::unix::fs::symlink(
+            root.join(format!("objects/{id}.yaml")),
+            root.join(format!("store/{id}.yaml")),
+        )
+        .expect("link");
+        assert!(RecordSet::load(&root).is_ok());
+        fs::remove_file(root.join(format!("store/{id}.yaml"))).expect("rm");
+        fs::write(root.join("objects/alternate.txt"), CLAIM).expect("write");
+        std::os::unix::fs::symlink(
+            root.join("objects/alternate.txt"),
+            root.join(format!("store/{id}.yaml")),
+        )
+        .expect("link");
+        let text = RecordSet::load(&root)
+            .expect_err("misnamed target")
+            .join("\n");
+        assert!(
+            text.contains(&format!("file must be named {id}.yaml")),
+            "{text}"
+        );
+        fs::remove_file(root.join("claims")).expect("rm");
+        fs::create_dir_all(root.join("claims")).expect("mkdir");
+        std::os::unix::fs::symlink(
+            root.join("objects/alternate.txt"),
+            root.join(format!("claims/{id}.yaml")),
+        )
+        .expect("link");
+        assert!(RecordSet::load(&root).is_err());
+        fs::write(root.join("store/kind.yaml"), CLAIM).expect("write");
+        std::os::unix::fs::symlink(root.join("store"), root.join("checks")).expect("link");
+        let text = load(root.join("checks/kind.yaml"))
+            .expect_err("kind")
+            .join("\n");
+        assert!(text.contains("a claim in checks/"), "{text}");
         let _ = fs::remove_dir_all(&root);
     }
 
