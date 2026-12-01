@@ -1,0 +1,26 @@
+# Illustrative receipts for the bundled fixture.
+version = 1
+
+[[packaging]]
+catalog = "viewer"
+target = "web"
+artifact = "viewer-web.zip"
+release = "demo-1"
+status = "confirmed"
+evidence = ["Example packaging receipt: viewer-web.zip contains index.html."]
+
+[[deployment]]
+catalog = "viewer"
+target = "web"
+artifact = "viewer-web.zip"
+release = "demo-1"
+status = "pending"
+
+[[prerequisites]]
+catalog = "viewer"
+target = "android"
+behavior = "document.open"
+provider_app = "example-library"
+provider_platform = "ios"
+required_grant = "documents.read"
+status = "pending"

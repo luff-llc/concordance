@@ -29,6 +29,21 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Preview behavior coverage, verification and delivery evidence across catalogs and targets.
+    Rollout {
+        /// Catalog directories. Use distinct directory names to identify apps in evidence.
+        #[arg(required = true, num_args = 1..)]
+        catalogs: Vec<PathBuf>,
+        /// Target platform id. Repeat or supply a comma-separated list.
+        #[arg(long = "platform", required = true, value_delimiter = ',')]
+        platforms: Vec<String>,
+        /// Optional rollout evidence TOML with delivery receipts and scoped prerequisites.
+        #[arg(long)]
+        evidence: Option<PathBuf>,
+        /// Print a machine-readable report.
+        #[arg(long)]
+        json: bool,
+    },
     /// Generate the configured baseline-to-target parity report.
     Report {
         dir: PathBuf,
@@ -677,6 +692,19 @@ impl From<Native> for Language {
 }
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Command::Rollout {
+            catalogs,
+            platforms,
+            evidence,
+            json,
+        } => {
+            let report = concordance::rollout::plan(&catalogs, &platforms, evidence.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{report}");
+            }
+        }
         Command::Validate {
             dir,
             repo,
@@ -1579,7 +1607,7 @@ fn run(cli: Cli) -> Result<()> {
             uncatalogued,
             format,
         } => {
-            let catalog = Catalog::load(&dir)?;
+            let catalog = Catalog::load_for_inventory(&dir)?;
             let mut options = roots.options(&catalog)?;
             options.repo = repo;
             let mut inventory = catalog.inventory(&options, platform.as_deref())?;
