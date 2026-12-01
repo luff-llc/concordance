@@ -485,6 +485,9 @@ fn core_scalars(text: &str) -> std::borrow::Cow<'_, str> {
             (_, Some(FLOAT)) if flow => infinite_float(value),
             _ => None,
         };
+        if value.contains(char::is_whitespace) {
+            continue;
+        }
         let Some(respelled) = respelled.filter(|r| r != value) else {
             continue;
         };
@@ -637,8 +640,13 @@ fn core_int(value: &str) -> Option<String> {
 fn serde_only_int(value: &str) -> bool {
     let unsigned = value.strip_prefix(['-', '+']);
     let rest = unsigned.unwrap_or(value);
-    rest.starts_with("0b")
-        || (unsigned.is_some() && (rest.starts_with("0x") || rest.starts_with("0o")))
+    let (radix, digits) = match rest.get(..2) {
+        Some("0b") => (2, &rest[2..]),
+        Some("0x") if unsigned.is_some() => (16, &rest[2..]),
+        Some("0o") if unsigned.is_some() => (8, &rest[2..]),
+        _ => return false,
+    };
+    !digits.is_empty() && digits.chars().all(|c| c.is_digit(radix))
 }
 
 /// `.inf` or `-.inf` for a Core float spelling too large for an f64, which serde_yaml
@@ -2242,6 +2250,14 @@ mod tests {
                 parse(&edit(CLAIM, statement, &format!("statement: {text}"))).is_ok(),
                 "{text}"
             );
+        }
+        for arg in ["0b hello", "+0x 1", "-0o7 x", "0b", "0b2", "0x1F trailing"] {
+            let ran = check(&edit(
+                CHECK,
+                "argv: [cargo, test, --locked]",
+                &format!("argv: [cargo, {arg}, --locked]"),
+            ));
+            assert_eq!(ran.units[0].steps[0].argv[1], arg);
         }
         assert_eq!(core_int("0x1F").as_deref(), Some("31"));
         assert_eq!(
