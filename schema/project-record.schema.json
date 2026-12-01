@@ -14,7 +14,8 @@
   "$defs": {
     "text": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "pattern": "\\S"
     },
     "texts": {
       "type": "array",

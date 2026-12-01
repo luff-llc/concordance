@@ -264,6 +264,7 @@ fn check(
                     "commit (a full 40- or 64-character lowercase SHA, never an abbreviation)",
                 ),
                 Some(r"^[0-9a-f]{64}$") => (lowercase_hex(text, &[64]), "SHA-256 digest"),
+                Some(r"\S") => (!text.trim().is_empty(), "text: all whitespace"),
                 _ => return fail("unsupported schema pattern"),
             };
             if !valid {

@@ -1026,13 +1026,16 @@ mod tests {
     #[test]
     fn blank_identities_are_rejected() {
         let text = problems(&edit(CHECK, "    id: checker-agent\n", "    id: \"  \"\n"));
-        assert!(text.contains("author.id: blank"), "{text}");
+        assert!(
+            text.contains("author.id: invalid text: all whitespace"),
+            "{text}"
+        );
         assert!(problems(&edit(
             CLAIM,
             "  model: example-model-1\n",
             "  model: \" \"\n"
         ))
-        .contains("model: blank"));
+        .contains("model: invalid text: all whitespace"));
         let mut blank = check(CHECK);
         blank.attribution.author.id = " ".into();
         assert!(assess(&claim(CLAIM), &blank)
@@ -1176,6 +1179,28 @@ mod tests {
         let text = RecordSet::load(&root).expect_err("file").join("\n");
         assert!(text.contains("not a directory"), "{text}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn text_needs_a_visible_character() {
+        for blank in [" ", "  ", "\t\n"] {
+            let errors =
+                schema::violations_of(&Value::from(blank), SCHEMA, "text").expect("schema");
+            assert!(errors.join("\n").contains("all whitespace"), "{blank:?}");
+        }
+        assert!(schema::violations_of(&Value::from(" a "), SCHEMA, "text")
+            .expect("schema")
+            .is_empty());
+        assert!(
+            problems(&edit(CHECK, "ref: logs/cargo-test.txt", "ref: \"  \""))
+                .contains("all whitespace")
+        );
+        assert!(problems(&edit(
+            CLAIM,
+            "statement: >-",
+            "statement: \"   \"\nx-statement: >-"
+        ))
+        .contains("all whitespace"));
     }
 
     #[test]
