@@ -333,7 +333,7 @@ fn issue_id_must_not_collide_with_entry() {
 fn shared_with_syntax_is_checked() {
     for bad in [
         "example-notes",
-        "Example Notes:player.skip-forward",
+        "Example-notes:player.skip-forward",
         "example-notes:player",
     ] {
         let fixture = Fixture::new();
