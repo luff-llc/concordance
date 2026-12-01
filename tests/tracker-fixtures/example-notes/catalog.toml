@@ -2,6 +2,6 @@
 ios = "ios"
 
 [report]
-title = "Marginalia"
+title = "Example Notes"
 baseline = "ios"
 target = "ios"

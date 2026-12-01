@@ -3,5 +3,5 @@ ios = "ios"
 android = "android"
 
 [report]
-title = "Taupe"
+title = "Example Reader"
 area_order = ["home", "player", "sync", "library"]
