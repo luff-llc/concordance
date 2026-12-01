@@ -420,10 +420,21 @@ fn check_evidence(at: &str, evidence: &[Evidence], problems: &mut Problems) {
                 problems.push(format!("{at}.{field}: not used by this kind of evidence"));
             }
         }
-        if e.kind == EvidenceKind::Url && !e.reference.contains("://") {
+        if e.kind == EvidenceKind::Url && !has_scheme(&e.reference) {
             problems.push(format!("{at}.ref: a url reference needs a scheme"));
         }
     }
+}
+
+/// `scheme:rest` with an RFC 3986 scheme and something after it.
+fn has_scheme(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, rest)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            && !rest.is_empty()
+    })
 }
 
 fn check_units(claim: &Claim, problems: &mut Problems) {
@@ -985,6 +996,20 @@ mod tests {
         };
         assert!(step("tests/a.rs#Suite.method").is_empty());
         assert!(step("tests/a.rs#").join("\n").contains("names no test"));
+    }
+
+    #[test]
+    fn url_references_have_a_scheme() {
+        for valid in [
+            "https://example.org/a",
+            "mailto:team@example.org",
+            "urn:example:a",
+        ] {
+            assert!(has_scheme(valid), "{valid}");
+        }
+        for invalid in ["://example.org", "example.org/a", "1http://x", "https:"] {
+            assert!(!has_scheme(invalid), "{invalid}");
+        }
     }
 
     #[test]
