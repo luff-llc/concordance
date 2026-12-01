@@ -161,19 +161,26 @@ struct Target {
 
 impl Target {
     fn validate(&self) -> Result<()> {
-        let valid_segment = |s: &str| {
-            s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        let valid_owner = |s: &str| {
+            s.len() <= 39
+                && s.starts_with(|c: char| c.is_ascii_alphanumeric())
                 && !s.contains("..")
                 && !s.ends_with('.')
                 && s.bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
         };
+        let valid_repo = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 100
+                && !matches!(s, "." | "..")
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+        };
         if self.number == 0
-            || self.repository.len() > 128
             || !self
                 .repository
                 .split_once('/')
-                .is_some_and(|(owner, repo)| valid_segment(owner) && valid_segment(repo))
+                .is_some_and(|(owner, repo)| valid_owner(owner) && valid_repo(repo))
         {
             return fail("expected one GitHub owner/repo and a positive PR number");
         }
@@ -471,6 +478,28 @@ mod tests {
             .expect_err("different check SHA must be rejected")
             .to_string()
             .contains("head SHA does not match the selected commit"));
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_leading_dot_repository_without_allowing_path_segments() -> Result<()> {
+        let mut target = Target {
+            repository: "example-org/.github".into(),
+            number: 17,
+            revision: Revision::Auto,
+        };
+        target.validate()?;
+        target.repository = format!("{}/{}", "a".repeat(39), "b".repeat(100));
+        target.validate()?;
+        for repository in [
+            "example-org/.",
+            "example-org/..",
+            "example-org/%2e%2e",
+            "example-org/repo/extra",
+        ] {
+            target.repository = repository.into();
+            assert!(target.validate().is_err(), "{repository}");
+        }
         Ok(())
     }
 
