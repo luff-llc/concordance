@@ -39,10 +39,11 @@ skipped). The root itself must be a directory, and a `claims` or `checks` link m
 Every other entry except dotfiles (any name whose first byte is `.`) must be a `.yaml` record. Each
 listed entry must be named `<id>.yaml` and hold its directory's kind; the file a link
 resolves to must too, wherever it lives, including through a linked `claims` or `checks`
-directory. Names are checked as the directory lists them, so on a case-insensitive
-filesystem a path typed in another case gives the same result.
+directory. File and directory names are checked as their directories list them, so on a
+case-insensitive filesystem a path typed in another case gives the same result.
 
-Both kinds carry `record` (`claim` or `check`), `version: 1`, `repository` (where the
+Both kinds carry `record` (`claim` or `check`), `version: 1` (any integral number, as
+JSON Schema counts `1.0`; the same goes for exit codes), `repository` (where the
 commit lives) and `commit`: a full lowercase 40-character SHA-1 or 64-character SHA-256.
 An abbreviated commit is rejected, as it is in a catalog verification (see
 [format](format.md)).

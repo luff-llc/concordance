@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const SCHEMA: &str = include_str!("../schema/project-record.schema.json");
 
@@ -319,7 +319,8 @@ pub fn parse(text: &str) -> Result<Record, Problems> {
     if let Some(key) = non_string_key(&yaml) {
         return Err(vec![format!("YAML: mapping key {key:?} is not a string")]);
     }
-    let value = serde_json::to_value(yaml).map_err(|e| vec![format!("YAML: {e}")])?;
+    let mut value = serde_json::to_value(yaml).map_err(|e| vec![format!("YAML: {e}")])?;
+    integral_numbers(&mut value);
     let kind = match value.get("record").and_then(Value::as_str) {
         Some(kind @ ("claim" | "check")) => kind,
         _ => return Err(vec!["$.record: must be \"claim\" or \"check\"".into()]),
@@ -343,6 +344,29 @@ pub fn parse(text: &str) -> Result<Record, Problems> {
         Ok(record)
     } else {
         Err(problems)
+    }
+}
+
+/// Writes each integral number as an integer, as JSON Schema's `integer` counts `1.0`.
+fn integral_numbers(value: &mut Value) {
+    match value {
+        Value::Number(n) if !n.is_i64() && !n.is_u64() => {
+            let integer = n.as_f64().filter(|f| f.fract() == 0.0).and_then(|f| {
+                if (0.0..18_446_744_073_709_551_616.0).contains(&f) {
+                    Some(Value::from(f as u64))
+                } else if (-9_223_372_036_854_775_808.0..0.0).contains(&f) {
+                    Some(Value::from(f as i64))
+                } else {
+                    None
+                }
+            });
+            if let Some(integer) = integer {
+                *value = integer;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(integral_numbers),
+        Value::Object(fields) => fields.values_mut().for_each(integral_numbers),
+        _ => {}
     }
 }
 
@@ -387,7 +411,7 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let directory = fs::canonicalize(parent).map_err(|e| vec![e.to_string()])?;
+    let directory = listed_dir(&fs::canonicalize(parent).map_err(|e| vec![e.to_string()])?);
     let given = path.file_name().unwrap_or_default();
     // Names are checked as the directory lists them, not as the caller spelled them where
     // the filesystem ignores case.
@@ -399,12 +423,23 @@ fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
     let entry = directory.join(&name);
     let linked = fs::symlink_metadata(&entry).is_ok_and(|m| m.file_type().is_symlink());
     let full = if linked {
-        fs::canonicalize(path).map_err(|e| vec![e.to_string()])?
+        let target = fs::canonicalize(path).map_err(|e| vec![e.to_string()])?;
+        match (target.parent(), target.file_name()) {
+            (Some(up), Some(file)) => {
+                let up = listed_dir(up);
+                let file = entry_name(&up, file);
+                up.join(file)
+            }
+            _ => target,
+        }
     } else {
         entry.clone()
     };
     // The path as given keeps a linked `claims` or `checks` directory's kind.
-    let given_path = path.with_file_name(&name);
+    let given_path = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => listed_dir(p).join(&name),
+        _ => PathBuf::from(&name),
+    };
     let locations: Vec<&Path> = [
         Some(given_path.as_path()),
         linked.then_some(entry.as_path()),
@@ -443,6 +478,21 @@ fn entry_name(directory: &Path, given: &OsStr) -> OsString {
     })
 }
 
+/// `dir` with its last component spelled as its parent directory lists it.
+fn listed_dir(dir: &Path) -> PathBuf {
+    let Some(name) = dir.file_name() else {
+        return dir.to_owned();
+    };
+    let up = match dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    match fs::canonicalize(up) {
+        Ok(up) => dir.with_file_name(entry_name(&up, name)),
+        Err(_) => dir.to_owned(),
+    }
+}
+
 /// `given` when listed as is; otherwise the one listed name that is the same file.
 fn pick_entry(names: Vec<OsString>, given: &OsStr, same: impl Fn(&OsStr) -> bool) -> OsString {
     if names.iter().any(|n| n == given) {
@@ -466,7 +516,6 @@ fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
     false
 }
 
-/// The record kind a `claims/` or `checks/` parent directory holds.
 /// A letter or digit that renders: excludes the default-ignorable fillers Unicode still
 /// classes as letters (Hangul and Khmer fillers).
 fn visible_alphanumeric(c: char) -> bool {
@@ -477,6 +526,7 @@ fn visible_alphanumeric(c: char) -> bool {
         )
 }
 
+/// The record kind a `claims/` or `checks/` parent directory holds.
 fn reserved_kind(location: &Path) -> Option<&'static str> {
     match location
         .parent()
@@ -1756,6 +1806,33 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn an_integral_version_may_be_written_as_a_decimal() {
+        assert!(parse(&edit(CLAIM, "version: 1\n", "version: 1.0\n")).is_ok());
+        assert!(problems(&edit(CLAIM, "version: 1\n", "version: 1.5\n")).contains("$.version"));
+        assert!(problems(&edit(CLAIM, "version: 1\n", "version: 2.0\n")).contains("$.version"));
+    }
+
+    #[test]
+    fn records_directory_names_are_read_as_listed() {
+        let root = std::env::temp_dir().join(format!("concordance-dircase-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for directory in ["store", "plain/Claims"] {
+            fs::create_dir_all(root.join(directory)).expect("mkdir");
+        }
+        std::os::unix::fs::symlink(root.join("store"), root.join("claims")).expect("link");
+        fs::write(root.join("store/wrong.yaml"), CLAIM).expect("write");
+        fs::write(root.join("plain/Claims/wrong.yaml"), CLAIM).expect("write");
+        assert!(load(root.join("claims/wrong.yaml")).is_err());
+        assert!(load(root.join("plain/Claims/wrong.yaml")).is_ok());
+        // Where the filesystem ignores case, the other spelling must give the same result.
+        if root.join("CLAIMS").exists() {
+            assert!(load(root.join("CLAIMS/wrong.yaml")).is_err());
+            assert!(load(root.join("plain/claims/wrong.yaml")).is_ok());
+        }
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
     #[test]
     fn record_set_checks_targets_through_a_linked_directory() {
         let root = std::env::temp_dir().join(format!("concordance-dirlink-{}", std::process::id()));
