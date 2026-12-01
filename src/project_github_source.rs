@@ -602,6 +602,24 @@ mod tests {
     }
 
     #[test]
+    fn accepts_owner_named_repos() -> Result<()> {
+        let target = Target {
+            repository: "repos/example-repo".into(),
+            number: 17,
+            revision: Revision::Merge,
+        };
+        let directory = fixture("merged");
+        let snapshot = collect(target, |name, _| {
+            let page = fs::read_to_string(directory.join(name))?;
+            Ok(page
+                .replace("example-org/example-repo", "repos/example-repo")
+                .into_bytes())
+        })?;
+        assert_eq!(snapshot.repository, "repos/example-repo");
+        Ok(())
+    }
+
+    #[test]
     fn retains_user_and_enterprise_check_app_owners() -> Result<()> {
         let user_snapshot = replay(fixture("merged"))?;
         assert!(matches!(
