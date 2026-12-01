@@ -445,7 +445,7 @@ fn track_json_shape() {
         ["1.2.1", "1.2.0", "1.3.0", "2.0.0", "1.1.0", "1.0.0"]
     );
     assert_eq!(value["releases"][1]["readiness"]["open"], 3);
-    assert_eq!(value["releases"][0]["readiness"]["open"], 1);
+    assert_eq!(value["releases"][0]["readiness"]["open"], 2);
     assert_eq!(
         value["releases"][0]["carries"][1]["statuses"]["android"],
         "implemented"
@@ -647,10 +647,15 @@ fn readiness_without_builds_uses_report_baseline_and_target() {
         .iter()
         .map(|c| (c.id.as_str(), c.ready))
         .collect();
+    // skip-forward is implemented on both platforms but unverified, so it is not ready.
     assert_eq!(
         ready,
-        [("player.speed", false), ("player.skip-forward", true)]
+        [("player.speed", false), ("player.skip-forward", false)]
     );
+    assert!(release.carries[1]
+        .unverified
+        .values()
+        .all(|r| r == "unverified (no verification record)"));
     // Releases with builds still use exactly those platforms; no window means no window line.
     let markdown = view.markdown();
     assert!(!markdown.contains("Window: no window"));

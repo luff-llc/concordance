@@ -1,0 +1,46 @@
+- id: reader.open-book
+  title: Open a book
+  summary: Open the selected book at its saved position.
+  impact: high
+  surfaces: [library]
+  interactions:
+    - trigger: Tap a book
+      result: The reader opens at its saved position.
+  states: [ready]
+  settings: []
+  data:
+    reads: [book]
+    writes: [reading position]
+  copy: [Open]
+  accessibility:
+    label: Open
+    identifier: reader.open
+    notes: []
+  design: []
+  depends_on: []
+  verify_requires: [journey]
+  platforms:
+    ios:
+      status: implemented
+      source: [Reader.swift]
+      tests: [ReaderTests.swift#ReaderTests.testOpen]
+      implemented_by: sol
+      verification:
+        by: agy
+        at: 2026-11-20
+        commit: 0123456789abcdef0123456789abcdef01234567
+        journeys: [ReaderTests.swift#ReaderTests.testOpen]
+    android:
+      status: implemented
+      source: [Reader.kt]
+      tests: [ReaderTest.kt#ReaderTest.open]
+      implemented_by: sol
+      verification:
+        by: agy
+        at: 2026-11-20
+        commit: 0123456789abcdef0123456789abcdef01234567
+        journeys: [ReaderTest.kt#ReaderTest.open]
+  acceptance:
+    - given: a saved book
+      when: the reader taps it
+      then: the reader opens at the saved position

@@ -2,6 +2,18 @@
 
 ## 0.4.0-dev
 
+- "Verified" is a checkable rule. A platform record counts as verified only when its
+  `verification` names a verifier other than `implemented_by` (case-insensitive), pins
+  the exact commit reviewed (`commit`, a full SHA) and has captures or journeys.
+  `validate`, `gate` and `track` now reject a `verification` without `commit` or with
+  neither captures nor journeys; an abbreviated `commit` is a warning and leaves the
+  record unverified.
+- `track`: a carried entry is `ready` only when every built platform is verified or
+  not applicable; an implemented but unverified (or unrecorded) platform is not ready.
+  JSON adds `unverified` (platform -> reason) to each carried entry, and Markdown prints
+  the reason in the Ready column. Consumers that read `ready` (Edition's parity check)
+  see releases carrying unverified entries as not ready.
+
 ## 0.3.0 (2026-11-25)
 
 - Surfaces: a features × platforms × surfaces dimension. `[surfaces.<id>]` declares

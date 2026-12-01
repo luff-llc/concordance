@@ -1,0 +1,15 @@
+# Verification records for claims made in luff-llc/galley, in Concordance's catalog format.
+# The first: galley#163 says main's checks pass. It stays unverified until a checker other
+# than its implementer reruns them at the merge commit and the result is recorded here.
+[platforms]
+galley = "galley"
+
+[external_roots.galley]
+description = "Checkout of luff-llc/galley at the merge commit; pass --root galley=<path>"
+git = "https://github.com/luff-llc/galley"
+commit = "dab111500a71d51c60b3b45016c7627568380d80"
+
+[report]
+title = "Galley claims, independently checked"
+baseline = "galley"
+target = "galley"

@@ -1,0 +1,39 @@
+- id: ci.main-checks-pass
+  title: Main's checks pass
+  summary: >-
+    galley#163 (https://github.com/luff-llc/galley/pull/163) claims every CI job on main
+    passes, with nothing skipped or weakened, at merge commit
+    dab111500a71d51c60b3b45016c7627568380d80.
+  impact: high
+  surfaces: [ci]
+  interactions:
+    - trigger: Run the four jobs in .github/workflows/ci.yml in a clean checkout of the merge commit
+      result: Every job exits 0.
+  states: [passing]
+  settings: []
+  data:
+    reads: [repository at the merge commit]
+    writes: []
+  copy: []
+  accessibility:
+    label: Main's checks pass
+    identifier: ci.main-checks-pass
+    notes: []
+  design: []
+  depends_on: []
+  verify_requires: [journey]
+  platforms:
+    galley:
+      status: implemented
+      implemented_by: devin
+      source: [.github/workflows/ci.yml]
+      tests: [.github/workflows/ci.yml]
+      notes: >-
+        Pending: Claude's outside recheck, posted on
+        https://github.com/luff-llc/galley/pull/164. Record its result as `verification`
+        (by: the checker, commit: dab111500a71d51c60b3b45016c7627568380d80, journeys: the
+        jobs it ran). Until then this claim is unverified and never ready.
+  acceptance:
+    - given: a clean checkout of dab111500a71d51c60b3b45016c7627568380d80
+      when: someone other than the implementer runs every CI job
+      then: each job exits 0, and the result is posted on galley#164

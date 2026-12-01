@@ -395,6 +395,9 @@ impl UiCatalog {
                     missing.push("record implemented_by first".into());
                 }
                 if let Some(v) = &proposal.verification {
+                    if !v.commit.as_deref().is_some_and(schema::exact_commit) {
+                        missing.push("pin the reviewed commit (full SHA in review.json)".into());
+                    }
                     for kind in entry.missing_verification_evidence(v) {
                         missing.push(format!("add a {kind} (verify_requires)"));
                     }

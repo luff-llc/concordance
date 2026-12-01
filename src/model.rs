@@ -152,8 +152,9 @@ pub fn is_capture_key(capture: &str) -> bool {
 }
 
 impl Platform {
-    /// Why this record does not count as verified, or `None` when it does.
-    /// Capture availability is checked separately when capture coverage is known.
+    /// Why this record does not count as verified, or `None` when it does: verified needs an
+    /// implemented status, `implemented_by`, a verifier other than it, a full commit SHA and
+    /// at least one capture or journey. Capture availability is checked separately when capture coverage is known.
     pub fn unverified_reason(&self) -> Option<&'static str> {
         if self.status != Status::Implemented {
             return Some("not implemented");
@@ -161,13 +162,18 @@ impl Platform {
         let Some(v) = &self.verification else {
             return Some("no verification record");
         };
-        if v.captures.is_empty() && v.journeys.is_empty() {
-            return Some("verification has no captures or journeys");
-        }
         match self.implemented_by.as_deref() {
             None => return Some("implemented_by not recorded"),
-            Some(by) if by == v.by => return Some("verifier is the implementer"),
+            Some(by) if crate::schema::same_identity(by, &v.by) => {
+                return Some("verifier is the implementer")
+            }
             Some(_) => {}
+        }
+        if !v.commit.as_deref().is_some_and(crate::schema::exact_commit) {
+            return Some("verification does not pin an exact commit");
+        }
+        if v.captures.is_empty() && v.journeys.is_empty() {
+            return Some("verification has no captures or journeys");
         }
         None
     }
