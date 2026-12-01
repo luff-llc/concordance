@@ -42,7 +42,10 @@ resolves to must too, wherever it lives, including through a linked `claims` or 
 directory. File and directory names are checked as their directories list them, so on a
 case-insensitive filesystem a path typed in another case gives the same result. A record
 whose `claims`, `checks` or file name cannot be read that way, because its directory
-cannot be listed, is rejected rather than checked against the name as typed.
+cannot be listed, is rejected rather than checked against the name as typed. A record
+set finds its `claims` and `checks` directories by looking those names up in the root, so
+on a case-insensitive filesystem a directory stored as `Checks` is read as the set's checks;
+loading one file judges only the names along its own path.
 
 Both kinds carry `record` (`claim` or `check`), `version: 1` (any integral number, as
 JSON Schema counts `1.0`; the same goes for exit codes), `repository` (where the
