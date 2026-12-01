@@ -37,6 +37,7 @@ mod evidence;
 mod generate;
 pub mod inventory;
 mod model;
+pub mod project_record;
 mod report;
 mod validation;
 pub use drift::*;

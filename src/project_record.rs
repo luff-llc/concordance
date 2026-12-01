@@ -1,0 +1,988 @@
+//! Portable project records: a claim that something holds at an exact commit, and a check
+//! that someone ran against it. One UTF-8 YAML file per immutable ID, under a project's
+//! `claims/` and `checks/` directories. Checks reuse catalog capture and journey references
+//! and cite existing receipts (catalog verifications, tracker facts, UI reviews, logs) by
+//! reference; see docs/project-record.md.
+use crate::schema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::path::Path;
+
+pub const SCHEMA: &str = include_str!("../schema/project-record.schema.json");
+
+/// The value permitted where an attribution field is not known.
+pub const UNKNOWN: &str = "unknown";
+
+pub type Problems = Vec<String>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthorKind {
+    Human,
+    Agent,
+    Automation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Author {
+    pub kind: AuthorKind,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub system: String,
+    pub account: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attribution {
+    pub principal: String,
+    pub author: Author,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegator: Option<String>,
+    pub source: Source,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Environment {
+    pub os: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_worktree: Option<bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EvidenceKind {
+    Url,
+    File,
+    CatalogVerification,
+    TrackerFact,
+    UiReview,
+}
+
+/// A reference to a detached receipt that already exists elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Evidence {
+    pub kind: EvidenceKind,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Evidence a passing unit must include, as `verify_requires` in catalogs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Requirement {
+    Capture,
+    Journey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unit {
+    pub id: String,
+    pub statement: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<Requirement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claim {
+    pub record: String,
+    pub version: u32,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<String>,
+    pub repository: String,
+    pub commit: String,
+    pub at: String,
+    pub statement: String,
+    pub attribution: Attribution,
+    pub units: Vec<Unit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Method {
+    Command,
+    Journey,
+    Capture,
+    Inspection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StepOutcome {
+    Passed,
+    Failed,
+    NotRun,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Outcome {
+    Passed,
+    Failed,
+    Partial,
+    NotRun,
+}
+impl fmt::Display for Outcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Outcome::Passed => "passed",
+            Outcome::Failed => "failed",
+            Outcome::Partial => "partial",
+            Outcome::NotRun => "not-run",
+        })
+    }
+}
+impl Outcome {
+    /// Failed if any part failed; passed only if every part passed; not-run if none ran;
+    /// partial otherwise. No parts is not-run.
+    pub fn combine(parts: impl IntoIterator<Item = Outcome>) -> Outcome {
+        let (mut any, mut passed, mut all) = (false, false, true);
+        for part in parts {
+            any = true;
+            match part {
+                Outcome::Failed => return Outcome::Failed,
+                Outcome::Passed => passed = true,
+                Outcome::Partial => {
+                    passed = true;
+                    all = false
+                }
+                Outcome::NotRun => all = false,
+            }
+        }
+        match (any, passed, all) {
+            (true, _, true) => Outcome::Passed,
+            (_, false, _) => Outcome::NotRun,
+            _ => Outcome::Partial,
+        }
+    }
+}
+impl From<StepOutcome> for Outcome {
+    fn from(step: StepOutcome) -> Self {
+        match step {
+            StepOutcome::Passed => Outcome::Passed,
+            StepOutcome::Failed => Outcome::Failed,
+            StepOutcome::NotRun => Outcome::NotRun,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub method: Method,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_exit_code: Option<i64>,
+    pub outcome: StepOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<Environment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitResult {
+    pub unit: String,
+    pub outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<Environment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+impl UnitResult {
+    /// The outcome its steps support: a unit with no steps did not run.
+    pub fn derived_outcome(&self) -> Outcome {
+        Outcome::combine(self.steps.iter().map(|s| Outcome::from(s.outcome)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    pub record: String,
+    pub version: u32,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<String>,
+    pub claim: String,
+    pub repository: String,
+    pub commit: String,
+    pub at: String,
+    pub attribution: Attribution,
+    pub environment: Environment,
+    pub units: Vec<UnitResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Record {
+    Claim(Claim),
+    Check(Check),
+}
+impl Record {
+    pub fn id(&self) -> &str {
+        match self {
+            Record::Claim(c) => &c.id,
+            Record::Check(c) => &c.id,
+        }
+    }
+    /// `claim` or `check`; also the singular of the record's directory.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Record::Claim(_) => "claim",
+            Record::Check(_) => "check",
+        }
+    }
+}
+
+/// Parse and validate one record: the bundled schema, then the rules it cannot express.
+pub fn parse(text: &str) -> Result<Record, Problems> {
+    let value: Value = serde_yaml::from_str(text).map_err(|e| vec![format!("YAML: {e}")])?;
+    let kind = match value.get("record").and_then(Value::as_str) {
+        Some(kind @ ("claim" | "check")) => kind,
+        _ => return Err(vec!["$.record: must be \"claim\" or \"check\"".into()]),
+    };
+    let problems =
+        schema::violations_of(&value, SCHEMA, kind).map_err(|e| vec![format!("schema: {e}")])?;
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let record = if kind == "claim" {
+        Record::Claim(serde_json::from_value(value).map_err(|e| vec![e.to_string()])?)
+    } else {
+        Record::Check(serde_json::from_value(value).map_err(|e| vec![e.to_string()])?)
+    };
+    let mut problems = Vec::new();
+    match &record {
+        Record::Claim(claim) => check_claim(claim, &mut problems),
+        Record::Check(check) => check_check(check, &mut problems),
+    }
+    if problems.is_empty() {
+        Ok(record)
+    } else {
+        Err(problems)
+    }
+}
+
+/// Read one record file. Inside a `claims/` or `checks/` directory the file must be
+/// `<id>.yaml` and hold that kind of record.
+pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
+    let path = path.as_ref();
+    let bytes = fs::read(path).map_err(|e| vec![e.to_string()])?;
+    let text = String::from_utf8(bytes).map_err(|_| vec!["not UTF-8".to_string()])?;
+    let record = parse(text.strip_prefix('\u{feff}').unwrap_or(&text))?;
+    let directory = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str());
+    let expected = match directory {
+        Some("claims") => Some("claim"),
+        Some("checks") => Some("check"),
+        _ => None,
+    };
+    if let Some(expected) = expected {
+        let mut problems = Vec::new();
+        if record.kind() != expected {
+            problems.push(format!(
+                "a {} in {}s/; it belongs in {}s/",
+                record.kind(),
+                expected,
+                record.kind()
+            ));
+        }
+        if path.file_name().and_then(|n| n.to_str()) != Some(&format!("{}.yaml", record.id())) {
+            problems.push(format!("file must be named {}.yaml", record.id()));
+        }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+    }
+    Ok(record)
+}
+
+fn check_attribution(at: &str, a: &Attribution, problems: &mut Problems) {
+    if a.author.kind != AuthorKind::Human {
+        for (field, value) in [("harness", &a.harness), ("model", &a.model)] {
+            if value.is_none() {
+                problems.push(format!(
+                    "{at}.{field}: required for an {} author; write \"{UNKNOWN}\" when it is not known",
+                    match a.author.kind {
+                        AuthorKind::Agent => "agent",
+                        _ => "automation",
+                    }
+                ));
+            }
+        }
+    }
+    if a.delegator
+        .as_deref()
+        .is_some_and(|d| schema::same_identity(d, &a.author.id))
+    {
+        problems.push(format!(
+            "{at}.delegator: names the author; omit it when nobody else handed the work over"
+        ));
+    }
+}
+
+fn check_evidence(at: &str, evidence: &[Evidence], problems: &mut Problems) {
+    for (i, e) in evidence.iter().enumerate() {
+        let at = format!("{at}[{i}]");
+        let allowed: &[&str] = match e.kind {
+            EvidenceKind::CatalogVerification => &["entry", "platform"],
+            EvidenceKind::TrackerFact => &["event"],
+            _ => &[],
+        };
+        for (field, present) in [
+            ("entry", e.entry.is_some()),
+            ("platform", e.platform.is_some()),
+            ("event", e.event.is_some()),
+        ] {
+            let wanted = allowed.contains(&field);
+            if wanted && !present {
+                problems.push(format!("{at}.{field}: required for this kind of evidence"));
+            } else if !wanted && present {
+                problems.push(format!("{at}.{field}: not used by this kind of evidence"));
+            }
+        }
+        if e.kind == EvidenceKind::Url && !e.reference.contains("://") {
+            problems.push(format!("{at}.ref: a url reference needs a scheme"));
+        }
+    }
+}
+
+fn check_units(claim: &Claim, problems: &mut Problems) {
+    let mut seen = BTreeSet::new();
+    for (i, unit) in claim.units.iter().enumerate() {
+        if !seen.insert(unit.id.as_str()) {
+            problems.push(format!("$.units[{i}].id: duplicate unit {}", unit.id));
+        }
+    }
+}
+
+fn check_claim(claim: &Claim, problems: &mut Problems) {
+    check_attribution("$.attribution", &claim.attribution, problems);
+    check_units(claim, problems);
+    check_evidence("$.sources", &claim.sources, problems);
+    if claim.supersedes.as_deref() == Some(claim.id.as_str()) {
+        problems.push("$.supersedes: a record cannot supersede itself".into());
+    }
+}
+
+fn check_step(at: &str, step: &Step, problems: &mut Problems) {
+    let ran = step.outcome != StepOutcome::NotRun;
+    match step.method {
+        Method::Command if step.argv.is_empty() => {
+            problems.push(format!("{at}.argv: a command step records the argv it ran"))
+        }
+        Method::Journey if step.journey.is_none() => problems.push(format!(
+            "{at}.journey: a journey step names its test (path#Suite.method)"
+        )),
+        Method::Capture if step.capture.is_none() => problems.push(format!(
+            "{at}.capture: a capture step names its capture key or file"
+        )),
+        Method::Inspection if ran && step.evidence.is_empty() => problems.push(format!(
+            "{at}.evidence: an inspection that ran cites what it inspected"
+        )),
+        _ => {}
+    }
+    if step.argv.first().is_some_and(|program| program.is_empty()) {
+        problems.push(format!("{at}.argv[0]: empty program"));
+    }
+    for (field, present, allowed) in [
+        ("journey", step.journey.is_some(), Method::Journey),
+        ("capture", step.capture.is_some(), Method::Capture),
+    ] {
+        if present && step.method != allowed {
+            problems.push(format!("{at}.{field}: only used by a {field} step"));
+        }
+    }
+    if let Some(journey) = &step.journey {
+        if crate::split_anchor(journey).0.is_empty() {
+            problems.push(format!("{at}.journey: needs a file path"));
+        }
+    }
+    if step.argv.is_empty() && (step.exit_code.is_some() || step.expected_exit_code.is_some()) {
+        problems.push(format!(
+            "{at}.exit_code: an exit code belongs to an argv that ran"
+        ));
+    }
+    if !ran {
+        if step.exit_code.is_some() {
+            problems.push(format!(
+                "{at}.exit_code: a step that did not run has no exit code"
+            ));
+        }
+        if step.reason.is_none() {
+            problems.push(format!("{at}.reason: say why the step did not run"));
+        }
+        return;
+    }
+    if step.reason.is_some() {
+        problems.push(format!(
+            "{at}.reason: only for steps that did not run; use notes"
+        ));
+    }
+    if !step.argv.is_empty() {
+        match step.exit_code {
+            None => problems.push(format!(
+                "{at}.exit_code: record the observed exit code of the argv that ran"
+            )),
+            Some(code) => {
+                let expected = step.expected_exit_code.unwrap_or(0);
+                let passed = code == expected;
+                if passed != (step.outcome == StepOutcome::Passed) {
+                    problems.push(format!(
+                        "{at}.outcome: exit code {code} with expected {expected} is {}",
+                        if passed { "passed" } else { "failed" }
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn check_check(check: &Check, problems: &mut Problems) {
+    check_attribution("$.attribution", &check.attribution, problems);
+    if check.supersedes.as_deref() == Some(check.id.as_str()) {
+        problems.push("$.supersedes: a record cannot supersede itself".into());
+    }
+    if check.claim == check.id {
+        problems.push("$.claim: a check cannot reference itself".into());
+    }
+    let mut seen = BTreeSet::new();
+    for (i, unit) in check.units.iter().enumerate() {
+        let at = format!("$.units[{i}]");
+        if !seen.insert(unit.unit.as_str()) {
+            problems.push(format!(
+                "{at}.unit: duplicate result for unit {}",
+                unit.unit
+            ));
+        }
+        for (j, step) in unit.steps.iter().enumerate() {
+            let at = format!("{at}.steps[{j}]");
+            check_step(&at, step, problems);
+            check_evidence(&format!("{at}.evidence"), &step.evidence, problems);
+        }
+        check_evidence(&format!("{at}.evidence"), &unit.evidence, problems);
+        let derived = unit.derived_outcome();
+        if unit.outcome != derived {
+            problems.push(format!(
+                "{at}.outcome: {} but its steps say {derived}",
+                unit.outcome
+            ));
+        }
+        if derived == Outcome::NotRun && unit.steps.is_empty() && unit.reason.is_none() {
+            problems.push(format!("{at}.reason: say why the unit did not run"));
+        }
+        if derived != Outcome::NotRun
+            && unit.evidence.is_empty()
+            && unit.steps.iter().all(|s| s.evidence.is_empty())
+        {
+            problems.push(format!(
+                "{at}.evidence: a unit that ran cites at least one receipt"
+            ));
+        }
+    }
+}
+
+/// What a check establishes about its claim. Derived, never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Assessment {
+    /// Every claim unit's outcome; a unit the check does not mention did not run.
+    pub units: BTreeMap<String, Outcome>,
+    pub outcome: Outcome,
+    /// The checker is not the claim's author (ignoring case and surrounding space), and
+    /// neither is unknown.
+    pub independent: bool,
+    /// An independent check in which every unit passed.
+    pub verifies: bool,
+}
+
+/// Check a check against the claim it names, and assess it.
+pub fn assess(claim: &Claim, check: &Check) -> Result<Assessment, Problems> {
+    let mut problems = Vec::new();
+    if check.claim != claim.id {
+        problems.push(format!(
+            "$.claim: names {} but was assessed against {}",
+            check.claim, claim.id
+        ));
+    }
+    if check.repository != claim.repository {
+        problems.push(format!(
+            "$.repository: {} differs from the claim's {}",
+            check.repository, claim.repository
+        ));
+    }
+    if check.commit != claim.commit {
+        problems.push(format!(
+            "$.commit: {} differs from the claim's {}",
+            check.commit, claim.commit
+        ));
+    }
+    let units: BTreeMap<&str, &Unit> = claim.units.iter().map(|u| (u.id.as_str(), u)).collect();
+    for (i, result) in check.units.iter().enumerate() {
+        let Some(unit) = units.get(result.unit.as_str()) else {
+            problems.push(format!(
+                "$.units[{i}].unit: the claim has no unit {}",
+                result.unit
+            ));
+            continue;
+        };
+        if result.outcome != Outcome::Passed {
+            continue;
+        }
+        for requirement in &unit.requires {
+            let method = match requirement {
+                Requirement::Capture => Method::Capture,
+                Requirement::Journey => Method::Journey,
+            };
+            if !result
+                .steps
+                .iter()
+                .any(|s| s.method == method && s.outcome == StepOutcome::Passed)
+            {
+                problems.push(format!(
+                    "$.units[{i}]: unit {} requires a passed {} step",
+                    unit.id,
+                    match requirement {
+                        Requirement::Capture => "capture",
+                        Requirement::Journey => "journey",
+                    }
+                ));
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let results: BTreeMap<&str, Outcome> = check
+        .units
+        .iter()
+        .map(|r| (r.unit.as_str(), r.outcome))
+        .collect();
+    let units: BTreeMap<String, Outcome> = claim
+        .units
+        .iter()
+        .map(|u| {
+            let outcome = results.get(u.id.as_str()).copied();
+            (u.id.clone(), outcome.unwrap_or(Outcome::NotRun))
+        })
+        .collect();
+    let outcome = Outcome::combine(units.values().copied());
+    let (checker, author) = (&check.attribution.author.id, &claim.attribution.author.id);
+    let independent = !schema::same_identity(checker, author)
+        && !schema::same_identity(checker, UNKNOWN)
+        && !schema::same_identity(author, UNKNOWN);
+    Ok(Assessment {
+        verifies: independent && outcome == Outcome::Passed,
+        units,
+        outcome,
+        independent,
+    })
+}
+
+/// A project's records: `<root>/claims/*.yaml` and `<root>/checks/*.yaml`.
+#[derive(Debug, Default)]
+pub struct RecordSet {
+    pub claims: BTreeMap<String, Claim>,
+    pub checks: BTreeMap<String, Check>,
+}
+
+impl RecordSet {
+    /// Load every record and check references between them. Either directory may be absent.
+    pub fn load(root: impl AsRef<Path>) -> Result<Self, Problems> {
+        let root = root.as_ref();
+        let mut set = RecordSet::default();
+        let mut problems = Vec::new();
+        for directory in ["claims", "checks"] {
+            let path = root.join(directory);
+            if !path.is_dir() {
+                continue;
+            }
+            let mut files = Vec::new();
+            match fs::read_dir(&path) {
+                Ok(entries) => {
+                    for entry in entries {
+                        match entry {
+                            Ok(entry) => files.push(entry.path()),
+                            Err(e) => problems.push(format!("{}: {e}", path.display())),
+                        }
+                    }
+                }
+                Err(e) => problems.push(format!("{}: {e}", path.display())),
+            }
+            files.sort();
+            for file in files {
+                if file.extension().and_then(|e| e.to_str()) != Some("yaml") {
+                    continue;
+                }
+                match load(&file) {
+                    Ok(record) => {
+                        let id = record.id().to_owned();
+                        if set.claims.contains_key(&id) || set.checks.contains_key(&id) {
+                            problems.push(format!("{}: duplicate record ID {id}", file.display()));
+                        }
+                        match record {
+                            Record::Claim(c) => {
+                                set.claims.insert(id, c);
+                            }
+                            Record::Check(c) => {
+                                set.checks.insert(id, c);
+                            }
+                        }
+                    }
+                    Err(errors) => problems.extend(
+                        errors
+                            .into_iter()
+                            .map(|e| format!("{}: {e}", file.display())),
+                    ),
+                }
+            }
+        }
+        for (id, claim) in &set.claims {
+            if let Some(earlier) = &claim.supersedes {
+                if !set.claims.contains_key(earlier) {
+                    problems.push(format!("claim {id}: supersedes unknown claim {earlier}"));
+                }
+            }
+        }
+        for (id, check) in &set.checks {
+            if let Some(earlier) = &check.supersedes {
+                if !set.checks.contains_key(earlier) {
+                    problems.push(format!("check {id}: supersedes unknown check {earlier}"));
+                }
+            }
+            match set.claims.get(&check.claim) {
+                None => problems.push(format!("check {id}: unknown claim {}", check.claim)),
+                Some(claim) => {
+                    if let Err(errors) = assess(claim, check) {
+                        problems.extend(errors.into_iter().map(|e| format!("check {id}: {e}")));
+                    }
+                }
+            }
+        }
+        if problems.is_empty() {
+            Ok(set)
+        } else {
+            Err(problems)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLAIM: &str = include_str!("../examples/records/claim.yaml");
+    const CHECK: &str = include_str!("../examples/records/check.yaml");
+    const SHA: &str = "34ef75b242c7a9c3d156b9cabed43b83eadc783e";
+
+    fn claim(text: &str) -> Claim {
+        match parse(text) {
+            Ok(Record::Claim(claim)) => claim,
+            other => panic!("expected a claim: {other:?}"),
+        }
+    }
+    fn check(text: &str) -> Check {
+        match parse(text) {
+            Ok(Record::Check(check)) => check,
+            other => panic!("expected a check: {other:?}"),
+        }
+    }
+    fn problems(text: &str) -> String {
+        match parse(text) {
+            Ok(record) => panic!("accepted {}", record.id()),
+            Err(problems) => problems.join("\n"),
+        }
+    }
+    /// Replace the first occurrence of `from`, which must exist.
+    fn edit(text: &str, from: &str, to: &str) -> String {
+        assert!(text.contains(from), "no {from:?}");
+        text.replacen(from, to, 1)
+    }
+    const TESTS_PASSED: &str =
+        "        argv: [cargo, test, --locked]\n        exit_code: 0\n        outcome: passed\n";
+
+    #[test]
+    fn fixtures_are_a_partial_independent_check() {
+        let assessment = assess(&claim(CLAIM), &check(CHECK)).expect("assess");
+        assert_eq!(assessment.outcome, Outcome::Partial);
+        assert_eq!(assessment.units["linux-packaging"], Outcome::NotRun);
+        assert_eq!(assessment.units["unit-tests"], Outcome::Passed);
+        assert!(assessment.independent);
+        assert!(!assessment.verifies);
+    }
+
+    #[test]
+    fn every_unit_passing_independently_verifies() {
+        let all = edit(
+            CHECK,
+            "  - unit: linux-packaging\n    outcome: not-run\n    reason: The checker had no Linux machine.\n",
+            "  - unit: linux-packaging\n    outcome: passed\n    steps:\n      - method: command\n        argv: [scripts/package.sh]\n        exit_code: 0\n        outcome: passed\n    evidence:\n      - kind: tracker-fact\n        ref: tracker\n        event: ev-0001\n",
+        );
+        let assessment = assess(&claim(CLAIM), &check(&all)).expect("assess");
+        assert_eq!(assessment.outcome, Outcome::Passed);
+        assert!(assessment.verifies);
+        let own = edit(&all, "    id: checker-agent", "    id: Implementer-Agent ");
+        let assessment = assess(&claim(CLAIM), &check(&own)).expect("assess");
+        assert!(!assessment.independent && !assessment.verifies);
+        let unknown = edit(&all, "    id: checker-agent", "    id: unknown");
+        assert!(
+            !assess(&claim(CLAIM), &check(&unknown))
+                .expect("assess")
+                .independent
+        );
+    }
+
+    #[test]
+    fn failed_step_fails_the_unit_and_check() {
+        let failed = edit(
+            CHECK,
+            TESTS_PASSED,
+            "        argv: [cargo, test, --locked]\n        exit_code: 101\n        outcome: failed\n",
+        );
+        assert!(problems(&failed).contains("outcome: passed but its steps say failed"));
+        let failed = edit(&failed, "    outcome: passed\n", "    outcome: failed\n");
+        let assessment = assess(&claim(CLAIM), &check(&failed)).expect("assess");
+        assert_eq!(assessment.outcome, Outcome::Failed);
+        assert_eq!(assessment.units["unit-tests"], Outcome::Failed);
+    }
+
+    #[test]
+    fn exit_code_must_match_the_outcome() {
+        let wrong = edit(
+            CHECK,
+            TESTS_PASSED,
+            "        argv: [cargo, test, --locked]\n        exit_code: 1\n        outcome: passed\n",
+        );
+        assert!(problems(&wrong).contains("exit code 1 with expected 0 is failed"));
+        let expected = edit(
+            CHECK,
+            TESTS_PASSED,
+            "        argv: [cargo, test, --locked]\n        exit_code: 1\n        expected_exit_code: 1\n        outcome: passed\n",
+        );
+        check(&expected);
+        let missing = edit(
+            CHECK,
+            TESTS_PASSED,
+            "        argv: [cargo, test, --locked]\n        outcome: passed\n",
+        );
+        assert!(problems(&missing).contains("record the observed exit code"));
+    }
+
+    #[test]
+    fn partial_and_not_run_units() {
+        let partial = edit(
+            CHECK,
+            TESTS_PASSED,
+            "        argv: [cargo, test, --locked]\n        exit_code: 0\n        outcome: passed\n      - method: journey\n        journey: tests/settings.rs#Settings.open\n        outcome: not-run\n",
+        );
+        let text = problems(&partial);
+        assert!(text.contains("say why the step did not run"), "{text}");
+        assert!(
+            text.contains("outcome: passed but its steps say partial"),
+            "{text}"
+        );
+        let partial = edit(
+            &partial,
+            "        outcome: not-run\n",
+            "        outcome: not-run\n        reason: No simulator.\n",
+        );
+        let partial = edit(&partial, "    outcome: passed\n", "    outcome: partial\n");
+        let assessment = assess(&claim(CLAIM), &check(&partial)).expect("assess");
+        assert_eq!(assessment.units["unit-tests"], Outcome::Partial);
+
+        let ran = edit(
+            CHECK,
+            TESTS_PASSED,
+            "        argv: [cargo, test, --locked]\n        exit_code: 0\n        outcome: not-run\n        reason: Skipped.\n",
+        );
+        assert!(problems(&ran).contains("a step that did not run has no exit code"));
+        let silent = edit(CHECK, "    reason: The checker had no Linux machine.\n", "");
+        assert!(problems(&silent).contains("say why the unit did not run"));
+        let omitted = edit(
+            CHECK,
+            "  - unit: linux-packaging\n    outcome: not-run\n    reason: The checker had no Linux machine.\n",
+            "",
+        );
+        let assessment = assess(&claim(CLAIM), &check(&omitted)).expect("assess");
+        assert_eq!(assessment.units["linux-packaging"], Outcome::NotRun);
+        assert_eq!(assessment.outcome, Outcome::Partial);
+    }
+
+    #[test]
+    fn commits_are_exact() {
+        for commit in [&SHA[..7], &SHA[..39], &SHA.to_uppercase()] {
+            let text = problems(&edit(CHECK, SHA, commit));
+            assert!(text.contains("never an abbreviation"), "{text}");
+            assert!(problems(&edit(CLAIM, SHA, commit)).contains("never an abbreviation"));
+        }
+        let sha256 = "ab".repeat(32);
+        claim(&edit(CLAIM, SHA, &sha256));
+        let other = assess(&claim(CLAIM), &check(&edit(CHECK, SHA, &"0".repeat(40))));
+        assert!(other.expect_err("other commit")[0].contains("differs from the claim"));
+    }
+
+    #[test]
+    fn attribution_separates_harness_and_model() {
+        let text = problems(&edit(CLAIM, "  harness: example-harness\n", ""));
+        assert!(
+            text.contains("harness: required for an agent author"),
+            "{text}"
+        );
+        let human = edit(
+            &edit(
+                &edit(CLAIM, "    kind: agent", "    kind: human"),
+                "  harness: example-harness\n",
+                "",
+            ),
+            "  model: example-model-1\n",
+            "",
+        );
+        claim(&human);
+        let explicit = edit(CLAIM, "  harness: example-harness", "  harness: unknown");
+        claim(&explicit);
+        assert!(problems(&edit(
+            CLAIM,
+            "  delegator: example-coordinator",
+            "  delegator: implementer-agent"
+        ))
+        .contains("delegator: names the author"));
+        assert!(problems(&edit(CLAIM, "    account: implementer-bot\n", ""))
+            .contains("missing required field account"));
+    }
+
+    #[test]
+    fn structure_is_enforced() {
+        assert!(problems(&edit(CLAIM, "units:\n", "unitz:\n")).contains("unknown field"));
+        assert!(problems(&edit(CLAIM, "record: claim", "record: receipt"))
+            .contains("must be \"claim\" or \"check\""));
+        assert!(problems(&edit(CLAIM, "version: 1", "version: 2")).contains("out of range"));
+        assert!(
+            problems(&edit(CLAIM, "  - id: lint\n", "  - id: unit-tests\n"))
+                .contains("duplicate unit")
+        );
+        let unknown_unit = edit(CHECK, "  - unit: lint\n", "  - unit: lnit\n");
+        assert!(
+            assess(&claim(CLAIM), &check(&unknown_unit)).expect_err("unit")[0]
+                .contains("no unit lnit")
+        );
+        let no_capture = edit(
+            CHECK,
+            "      - method: capture\n        capture: settings.empty\n",
+            "      - method: inspection\n",
+        );
+        let no_capture = edit(
+            &no_capture,
+            "        outcome: passed\n    evidence:\n      - kind: catalog-verification",
+            "        outcome: passed\n        evidence:\n          - kind: url\n            ref: https://example.org/screen.png\n    evidence:\n      - kind: catalog-verification",
+        );
+        assert!(
+            assess(&claim(CLAIM), &check(&no_capture)).expect_err("requires")[0]
+                .contains("requires a passed capture step")
+        );
+        assert!(
+            problems(&edit(CHECK, "        platform: ios\n", "")).contains("platform: required")
+        );
+        let no_receipt = edit(
+            CHECK,
+            "    evidence:\n      - kind: url\n        ref: https://git.example.org/example/widget/pulls/42#comment-7\n",
+            "",
+        );
+        assert!(problems(&no_receipt).contains("cites at least one receipt"));
+    }
+
+    #[test]
+    fn record_set_layout() {
+        let root = std::env::temp_dir().join(format!("concordance-records-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("claims")).expect("mkdir");
+        fs::create_dir_all(root.join("checks")).expect("mkdir");
+        let claim_path = root.join("claims/widget.release-checks-pass.yaml");
+        let check_path = root.join("checks/widget.release-checks-pass.checker-2026-12-01.yaml");
+        fs::write(&claim_path, CLAIM).expect("write");
+        fs::write(&check_path, CHECK).expect("write");
+        let set = RecordSet::load(&root).expect("load");
+        assert_eq!((set.claims.len(), set.checks.len()), (1, 1));
+
+        fs::write(root.join("checks/renamed.yaml"), CHECK).expect("write");
+        let errors = RecordSet::load(&root).expect_err("misnamed").join("\n");
+        assert!(errors.contains("file must be named"), "{errors}");
+        fs::remove_file(root.join("checks/renamed.yaml")).expect("rm");
+
+        fs::write(root.join("checks/widget.release-checks-pass.yaml"), CLAIM).expect("write");
+        let errors = RecordSet::load(&root).expect_err("misplaced").join("\n");
+        assert!(errors.contains("belongs in claims/"), "{errors}");
+        fs::remove_file(root.join("checks/widget.release-checks-pass.yaml")).expect("rm");
+
+        fs::remove_file(&claim_path).expect("rm");
+        let errors = RecordSet::load(&root).expect_err("dangling").join("\n");
+        assert!(
+            errors.contains("unknown claim widget.release-checks-pass"),
+            "{errors}"
+        );
+
+        fs::write(&claim_path, [&[0xff_u8][..], CLAIM.as_bytes()].concat()).expect("write");
+        let errors = RecordSet::load(&root).expect_err("utf-8").join("\n");
+        assert!(errors.contains("not UTF-8"), "{errors}");
+        let _ = fs::remove_dir_all(&root);
+    }
+}

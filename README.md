@@ -7,6 +7,10 @@ Optional UI contracts add shared design tokens and screen anatomy. Each platform
 uses native components; capture comparison checks visual structure and token use.
 See [the UI workflow](docs/ui.md).
 
+Project records state what holds at an exact commit (a claim) and what someone ran
+against it (a check), in a portable YAML form any tool can write and verify.
+See [project records](docs/project-record.md).
+
 A concordance is the index of every word in a book; the word also means agreement.
 This tool is both: a catalog of every feature and interaction in an app, and a check that
 each platform's native implementation agrees with it.

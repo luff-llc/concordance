@@ -1,0 +1,72 @@
+//! Validate claim and check record files; every check is assessed against its claim, which
+//! must be among the files given.
+//!
+//! `cargo run --locked --example validate_record -- claim.yaml check.yaml`
+use concordance::project_record::{assess, load, Record};
+use std::collections::BTreeMap;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let paths: Vec<String> = std::env::args().skip(1).collect();
+    if paths.is_empty() {
+        eprintln!("usage: validate_record <record.yaml>...");
+        return ExitCode::from(2);
+    }
+    let mut failed = false;
+    let mut claims = BTreeMap::new();
+    let mut checks = Vec::new();
+    for path in &paths {
+        match load(path) {
+            Ok(Record::Claim(claim)) => {
+                println!("ok: {path}: claim {}", claim.id);
+                claims.insert(claim.id.clone(), claim);
+            }
+            Ok(Record::Check(check)) => checks.push((path, check)),
+            Err(problems) => {
+                failed = true;
+                for problem in problems {
+                    eprintln!("error: {path}: {problem}");
+                }
+            }
+        }
+    }
+    for (path, check) in checks {
+        let Some(claim) = claims.get(&check.claim) else {
+            failed = true;
+            eprintln!(
+                "error: {path}: claim {} is not among the files given",
+                check.claim
+            );
+            continue;
+        };
+        match assess(claim, &check) {
+            Ok(assessment) => {
+                let units: Vec<String> = assessment
+                    .units
+                    .iter()
+                    .map(|(unit, outcome)| format!("{unit} {outcome}"))
+                    .collect();
+                println!(
+                    "ok: {path}: check {} of {}: {} ({}); independent: {}; verifies the claim: {}",
+                    check.id,
+                    claim.id,
+                    assessment.outcome,
+                    units.join(", "),
+                    if assessment.independent { "yes" } else { "no" },
+                    if assessment.verifies { "yes" } else { "no" },
+                );
+            }
+            Err(problems) => {
+                failed = true;
+                for problem in problems {
+                    eprintln!("error: {path}: {problem}");
+                }
+            }
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}

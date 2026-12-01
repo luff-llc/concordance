@@ -60,6 +60,34 @@ pub fn validate_document(value: &Value, document: &str) -> Result<()> {
     }
 }
 
+/// Every violation of one `$defs` definition of a bundled document.
+pub fn violations_of(value: &Value, document: &str, definition: &str) -> Result<Vec<String>> {
+    let root: Value = serde_json::from_str(document)?;
+    let rule = root
+        .pointer(&format!("/$defs/{definition}"))
+        .ok_or("missing schema definition")?;
+    let mut errors = Vec::new();
+    check(value, rule, &root, "$", &mut errors)?;
+    Ok(errors)
+}
+
+/// Dot-separated lowercase segments of letters, digits and hyphens, each starting with a letter
+/// or digit: a project record ID, also its file name without `.yaml`.
+pub fn valid_record_id(s: &str) -> bool {
+    s.split('.').all(|part| {
+        part.as_bytes()
+            .first()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    })
+}
+
+fn lowercase_hex(s: &str, lengths: &[usize]) -> bool {
+    lengths.contains(&s.len()) && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Every independent schema violation in a document.
 pub fn validate_all(value: &Value) -> Vec<String> {
     let mut errors = Vec::new();
@@ -228,6 +256,14 @@ fn check(
                     crate::tracker::valid_shared_ref(text),
                     "shared feature (<app>:<entry-id>)",
                 ),
+                Some(r"^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)*$") => {
+                    (valid_record_id(text), "record ID")
+                }
+                Some(r"^([0-9a-f]{40}|[0-9a-f]{64})$") => (
+                    lowercase_hex(text, &[40, 64]),
+                    "commit (a full 40- or 64-character lowercase SHA, never an abbreviation)",
+                ),
+                Some(r"^[0-9a-f]{64}$") => (lowercase_hex(text, &[64]), "SHA-256 digest"),
                 _ => return fail("unsupported schema pattern"),
             };
             if !valid {
