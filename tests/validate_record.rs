@@ -18,9 +18,18 @@ fn a_record_under_a_non_unicode_directory_is_validated() {
     let odd = root.join(OsStr::from_bytes(b"dir-\xff"));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).expect("create root");
-    if fs::create_dir(&odd).is_err() {
-        // Some filesystems refuse names that are not valid UTF-8.
+    if let Err(e) = fs::create_dir(&odd) {
         fs::remove_dir_all(&root).ok();
+        // Some filesystems refuse names that are not valid UTF-8 (EILSEQ).
+        let illegal = match std::env::consts::OS {
+            "linux" | "android" => Some(84),
+            "macos" | "ios" => Some(92),
+            "freebsd" | "dragonfly" => Some(86),
+            _ => None,
+        };
+        if illegal.is_some() {
+            assert_eq!(e.raw_os_error(), illegal, "create {}: {e}", odd.display());
+        }
         return;
     }
     let claims = odd.join("claims");
