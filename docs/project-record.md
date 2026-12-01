@@ -151,7 +151,8 @@ attribution:
     account: checker-bot          # the account it was published under, or "unknown"
 ```
 
-A delegator that names the author is rejected; omit it when nobody else handed the work
+No identity field may be blank; write `unknown` instead. A delegator that names the
+author is rejected; omit it when nobody else handed the work
 over. Human authors may omit `harness` and `model`.
 
 ## Evidence references
@@ -177,5 +178,6 @@ cargo run --locked --example validate_record -- examples/records/claim.yaml exam
 
 prints each record and, for each check, its derived outcome per unit, whether it is
 independent and whether it verifies its claim. Every check's claim must be among the files
-given. Any problem prints `error:` lines and exits 1;
+given. A duplicate key in a file, or a record ID given twice, is an error. Any problem prints
+`error:` lines and exits 1;
 `examples/records/check-short-sha.yaml`, whose commit is abbreviated, is rejected.
