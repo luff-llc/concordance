@@ -34,7 +34,8 @@ immutable: a record is never edited after it is published. A correction is a new
 whose `supersedes` names the one it corrects. `RecordSet::load` rejects a file whose name
 is not its ID, a record in the other kind's directory, a duplicate ID, a check whose claim
 is absent, a `supersedes` that names no record of the same kind or forms a loop, and a
-`claims` or `checks` that is not a directory. The root itself must be a directory. Each
+`claims` or `checks` that is not a directory. The root itself must be a directory, and a `claims` or `checks` link must resolve to one.
+Every other entry except dotfiles must be a `.yaml` record. Each
 listed entry must be named `<id>.yaml` and hold its directory's kind; the file a link
 resolves to must too.
 
@@ -157,7 +158,8 @@ attribution:
 
 No identity field may be blank; write `unknown` instead. Every text field (statements,
 reasons, evidence references, capture and journey references) needs a non-whitespace
-character. A delegator that names the
+character. So does a command's program name (`argv[0]`) and each
+`environment.tools` name; later arguments are kept verbatim. A delegator that names the
 author is rejected; omit it when nobody else handed the work
 over. Human authors may omit `harness` and `model`.
 
