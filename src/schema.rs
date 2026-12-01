@@ -47,23 +47,11 @@ pub fn same_identity(a: &str, b: &str) -> bool {
     fold(a) == fold(b)
 }
 
-/// A capture key or journey that names something: at least one visible character. Whitespace,
-/// controls, Unicode default-ignorable code points (`U+200B`, `U+3164`, ...) and the blank
-/// Braille pattern (`U+2800`) are blank.
+/// A capture key or journey that names something: at least one ASCII letter or digit.
+/// Which non-ASCII code points render blank depends on the font (`U+200B`, `U+3164`,
+/// `U+2800`, `U+13441`, ...), so evidence is anchored on ASCII instead of chasing them.
 pub fn names_evidence(s: &str) -> bool {
-    s.chars()
-        .any(|c| !c.is_whitespace() && !c.is_control() && !default_ignorable(c) && c != '\u{2800}')
-}
-
-/// Unicode `Default_Ignorable_Code_Point` (DerivedCoreProperties.txt): characters that
-/// render as nothing.
-fn default_ignorable(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}'..='\u{1160}' | '\u{17B4}'..='\u{17B5}'
-        | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
-        | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}'
-        | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+    s.bytes().any(|b| b.is_ascii_alphanumeric())
 }
 
 pub fn validate(value: &Value) -> Result<()> {
@@ -287,10 +275,11 @@ mod tests {
     #[test]
     fn evidence_must_name_something() {
         assert!(names_evidence("ReaderTests.swift#ReaderTests.testOpen"));
-        assert!(names_evidence("読む"));
-        assert!(names_evidence("▶/✓"));
-        assert!(names_evidence("-#."));
+        assert!(names_evidence("読む/a"));
         for blank in [
+            "読む",
+            "▶/✓",
+            "-#.",
             "",
             " ",
             "\t",
@@ -301,6 +290,8 @@ mod tests {
             "\u{FFA0}",
             "\u{115F}\u{00AD}\u{E0001}",
             "\u{2800}",
+            "\u{13441}",
+            "\u{13442}",
         ] {
             assert!(!names_evidence(blank), "{blank:?}");
         }
