@@ -314,7 +314,7 @@ impl Record {
 
 /// Parse and validate one record: the bundled schema, then the rules it cannot express.
 pub fn parse(text: &str) -> Result<Record, Problems> {
-    let text = &core_scalars(text);
+    let text = &core_scalars(text).map_err(|e| vec![e])?;
     let yaml: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| vec![format!("YAML: {e}")])?;
     if let Some(key) = non_string_key(&yaml) {
@@ -460,54 +460,72 @@ fn exact_integer(written: &str) -> Option<Value> {
 
 /// `text` with each scalar that serde_yaml types differently from the YAML 1.2 Core schema
 /// respelled the way serde_yaml reads it as Core does: `01` and `!!int 0x1F` become decimal
-/// integers, `0b1` and `-0x1` become quoted strings, and floats past the f64 range become
-/// `.inf`. Text libyaml cannot parse is left for serde_yaml to report.
-fn core_scalars(text: &str) -> std::borrow::Cow<'_, str> {
+/// integers, `0b1` and `-0x1` become quoted strings, and numbers past serde_yaml's range
+/// become out-of-range numbers it still reads as numbers. A scalar that cannot be respelled
+/// in place, or an `!!int` outside the Core grammar, is an error. Text libyaml cannot parse
+/// is left for serde_yaml to report.
+fn core_scalars(text: &str) -> Result<std::borrow::Cow<'_, str>, String> {
     const INT: &str = "tag:yaml.org,2002:int";
     const FLOAT: &str = "tag:yaml.org,2002:float";
     let Some(scalars) = yaml_scalars(text) else {
-        return text.into();
+        return Ok(text.into());
     };
     let mut out = String::new();
     let mut copied = 0;
     for scalar in scalars {
+        let line = || text[..scalar.start.min(text.len())].matches('\n').count() + 1;
         let Ok(value) = std::str::from_utf8(&scalar.value) else {
             continue;
         };
-        let flow = matches!(scalar.style, Style::Plain | Style::Quoted);
         let respelled = match (scalar.style, scalar.tag.as_deref()) {
             (Style::Plain, None) => core_int(value)
                 .or_else(|| {
                     serde_only_int(value).then(|| format!("'{}'", value.replace('\'', "''")))
                 })
                 .or_else(|| infinite_float(value)),
-            (_, Some(INT)) if flow => core_int(value),
-            (_, Some(FLOAT)) if flow => infinite_float(value),
+            (_, Some(INT)) => match core_int(value) {
+                Some(int) => Some(int),
+                None => {
+                    return Err(format!(
+                        "YAML: line {}: !!int {value:?} is not a YAML 1.2 Core integer",
+                        line()
+                    ))
+                }
+            },
+            (_, Some(FLOAT)) => infinite_float(value),
             _ => None,
         };
-        if value.contains(char::is_whitespace) {
-            continue;
-        }
         let Some(respelled) = respelled.filter(|r| r != value) else {
             continue;
         };
-        let Some(span) = text
-            .get(scalar.start..scalar.end)
-            .filter(|s| !s.contains(['\n', '\r']))
-        else {
-            continue;
+        // A number has no whitespace, so its spelling is the span's last word, after any
+        // anchor, tag or line break.
+        let span = text.get(scalar.start..scalar.end).unwrap_or_default();
+        let word = span.rfind(char::is_whitespace).map_or(0, |i| {
+            i + span[i..].chars().next().map_or(1, char::len_utf8)
+        });
+        let written = &span[word..];
+        let in_place = match scalar.style {
+            Style::Plain => written == value,
+            Style::Quoted => written == format!("'{value}'") || written == format!("\"{value}\""),
+            Style::Block => false,
         };
-        // A Core number has no whitespace, so its spelling follows any anchor or tag.
-        let at = scalar.start + span.rfind([' ', '\t']).map_or(0, |i| i + 1);
-        out.push_str(&text[copied..at]);
+        if !in_place || value.contains(char::is_whitespace) {
+            return Err(format!(
+                "YAML: line {}: write {value:?} on one line, unquoted if it is a number \
+                 and quoted if it is text",
+                line()
+            ));
+        }
+        out.push_str(&text[copied..scalar.start + word]);
         out.push_str(&respelled);
         copied = scalar.end;
     }
     if copied == 0 {
-        return text.into();
+        return Ok(text.into());
     }
     out.push_str(&text[copied..]);
-    out.into()
+    Ok(out.into())
 }
 
 #[derive(Clone, Copy)]
@@ -603,11 +621,11 @@ fn core_int(value: &str) -> Option<String> {
         return None;
     }
     let digits = digits.trim_start_matches('0');
-    let magnitude = if radix == 10 {
-        digits.to_string()
-    } else if digits.len() > 64 {
+    let magnitude = if digits.len() > 64 {
         // Far outside every integer field's range; the exact value cannot change a verdict.
         format!("1{}", "0".repeat(80))
+    } else if radix == 10 {
+        digits.to_string()
     } else {
         // Base 10^9 limbs, least significant first.
         let mut limbs: Vec<u64> = vec![0];
@@ -2245,6 +2263,29 @@ mod tests {
                 "{number}"
             );
         }
+        let nines = "9".repeat(310);
+        for number in ["&n\n      01", "!!int\n      01", &nines] {
+            assert!(
+                problems(&edit(CLAIM, statement, &format!("statement: {number}")))
+                    .contains("statement"),
+                "{number}"
+            );
+        }
+        let quoted_nines = format!("\"{nines}\"");
+        for text in ["&n\n      \"01\"", "&n !!str\n      01", &quoted_nines] {
+            assert!(
+                parse(&edit(CLAIM, statement, &format!("statement: {text}"))).is_ok(),
+                "{text}"
+            );
+        }
+        for binary in ["!!int 0b1", "!!int \"0b1\"", "!!int |\n  1"] {
+            assert!(
+                problems(&edit(CLAIM, "version: 1", &format!("version: {binary}")))
+                    .contains("not a YAML 1.2 Core integer"),
+                "{binary}"
+            );
+        }
+        assert!(parse(&edit(CLAIM, "version: 1", "version: &v\n  01")).is_ok());
         for text in ["\"01\"", "!!str 01", "0b1", "-0x1", "'0b1'", "0x", "1_000"] {
             assert!(
                 parse(&edit(CLAIM, statement, &format!("statement: {text}"))).is_ok(),

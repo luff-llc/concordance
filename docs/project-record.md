@@ -55,8 +55,8 @@ An abbreviated commit is rejected, as it is in a catalog verification (see
 
 Plain scalars are typed by the YAML 1.2 Core schema, as the published schema's validators
 read them: `01`, `0x1F` and `!!int 00` are integers, so `exit_code: 00` is 0 and
-`statement: 01` is not text. Quote a value that must stay text, including a commit made
-only of decimal digits.
+`statement: 01` is not text, while `!!int 0b1` (binary is not Core) is rejected. Quote a
+value that must stay text, including a commit made only of decimal digits.
 
 ## Claim
 
