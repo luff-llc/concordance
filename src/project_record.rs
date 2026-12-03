@@ -314,7 +314,7 @@ impl Record {
 
 /// Parse and validate one record: the bundled schema, then the rules it cannot express.
 pub fn parse(text: &str) -> Result<Record, Problems> {
-    let text = &core_scalars(text).map_err(|e| vec![e])?;
+    let text = &record_scalars(text).map_err(|e| vec![e])?;
     let yaml: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| vec![format!("YAML: {e}")])?;
     if let Some(key) = non_string_key(&yaml) {
@@ -458,66 +458,53 @@ fn exact_integer(written: &str) -> Option<Value> {
     }
 }
 
-/// `text` with each scalar that serde_yaml types differently from the YAML 1.2 Core schema
-/// respelled the way serde_yaml reads it as Core does: `01` and `!!int 0x1F` become decimal
-/// integers, `0b1` and `-0x1` become quoted strings, and numbers past serde_yaml's range
-/// become out-of-range numbers it still reads as numbers. A scalar that cannot be respelled
-/// in place, or an `!!int` outside the Core grammar, is an error. Text libyaml cannot parse
-/// is left for serde_yaml to report.
-fn core_scalars(text: &str) -> Result<std::borrow::Cow<'_, str>, String> {
-    const INT: &str = "tag:yaml.org,2002:int";
-    const FLOAT: &str = "tag:yaml.org,2002:float";
-    let Some(scalars) = yaml_scalars(text) else {
+/// `text` checked against the YAML subset records use, so that no value's type depends on
+/// which YAML schema a reader applies: no anchors, aliases or tags, and every integer written
+/// in plain decimal (`0`, `42`, `-1`; not `01`, `+1`, `0x1F`, `0o17` or `0b1`). A decimal
+/// too large for serde_yaml is respelled as a number it still reads as one. Text libyaml
+/// cannot parse is left for serde_yaml to report.
+fn record_scalars(text: &str) -> Result<std::borrow::Cow<'_, str>, String> {
+    let Some(events) = yaml_events(text) else {
         return Ok(text.into());
     };
+    let line = |at: usize| text[..at.min(text.len())].matches('\n').count() + 1;
+    if let Some((at, what)) = events.decorated {
+        return Err(format!(
+            "YAML: line {}: records do not use {what}; write the value itself",
+            line(at)
+        ));
+    }
     let mut out = String::new();
     let mut copied = 0;
-    for scalar in scalars {
-        let line = || text[..scalar.start.min(text.len())].matches('\n').count() + 1;
+    for scalar in events.scalars {
         let Ok(value) = std::str::from_utf8(&scalar.value) else {
             continue;
         };
-        let respelled = match (scalar.style, scalar.tag.as_deref()) {
-            (Style::Plain, None) => core_int(value)
-                .or_else(|| {
-                    serde_only_int(value).then(|| format!("'{}'", value.replace('\'', "''")))
-                })
-                .or_else(|| infinite_float(value)),
-            (_, Some(INT)) => match core_int(value) {
-                Some(int) => Some(int),
-                None => {
-                    return Err(format!(
-                        "YAML: line {}: !!int {value:?} is not a YAML 1.2 Core integer",
-                        line()
-                    ))
-                }
-            },
-            (_, Some(FLOAT)) => infinite_float(value),
-            _ => None,
+        if !scalar.plain {
+            continue;
+        }
+        let respelled = if core_int(value).is_some() || serde_only_int(value) {
+            if !plain_decimal(value) {
+                return Err(format!(
+                    "YAML: line {}: write the integer {value:?} in plain decimal, or quote it \
+                     if it is text",
+                    line(scalar.start)
+                ));
+            }
+            core_int(value)
+        } else {
+            infinite_float(value)
         };
         let Some(respelled) = respelled.filter(|r| r != value) else {
             continue;
         };
-        // A number has no whitespace, so its spelling is the span's last word, after any
-        // anchor, tag or line break.
-        let span = text.get(scalar.start..scalar.end).unwrap_or_default();
-        let word = span.rfind(char::is_whitespace).map_or(0, |i| {
-            i + span[i..].chars().next().map_or(1, char::len_utf8)
-        });
-        let written = &span[word..];
-        let in_place = match scalar.style {
-            Style::Plain => written == value,
-            Style::Quoted => written == format!("'{value}'") || written == format!("\"{value}\""),
-            Style::Block => false,
-        };
-        if !in_place || value.contains(char::is_whitespace) {
+        if text.get(scalar.start..scalar.end) != Some(value) {
             return Err(format!(
-                "YAML: line {}: write {value:?} on one line, unquoted if it is a number \
-                 and quoted if it is text",
-                line()
+                "YAML: line {}: write the number {value:?} on one line",
+                line(scalar.start)
             ));
         }
-        out.push_str(&text[copied..scalar.start + word]);
+        out.push_str(&text[copied..scalar.start]);
         out.push_str(&respelled);
         copied = scalar.end;
     }
@@ -528,23 +515,30 @@ fn core_scalars(text: &str) -> Result<std::borrow::Cow<'_, str>, String> {
     Ok(out.into())
 }
 
-#[derive(Clone, Copy)]
-enum Style {
-    Plain,
-    Quoted,
-    Block,
+/// `-?(0|[1-9][0-9]*)`.
+fn plain_decimal(value: &str) -> bool {
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'))
 }
 
 struct ScalarEvent {
     start: usize,
     end: usize,
-    tag: Option<String>,
     value: Vec<u8>,
-    style: Style,
+    plain: bool,
 }
 
-/// Every scalar in `text` with its byte span, as libyaml (serde_yaml's parser) reads it.
-fn yaml_scalars(text: &str) -> Option<Vec<ScalarEvent>> {
+struct YamlEvents {
+    scalars: Vec<ScalarEvent>,
+    /// Where the first anchor, alias or tag starts, and which it is.
+    decorated: Option<(usize, &'static str)>,
+}
+
+/// Every scalar in `text` with its byte span, and the first anchor, alias or tag, as libyaml
+/// (serde_yaml's parser) reads them.
+fn yaml_events(text: &str) -> Option<YamlEvents> {
     use std::mem::MaybeUninit;
     use unsafe_libyaml as unsafe_yaml;
     struct Parser(Box<MaybeUninit<unsafe_yaml::yaml_parser_t>>);
@@ -565,14 +559,10 @@ fn yaml_scalars(text: &str) -> Option<Vec<ScalarEvent>> {
         let p = parser.0.as_mut_ptr();
         unsafe_yaml::yaml_parser_set_encoding(p, unsafe_yaml::YAML_UTF8_ENCODING);
         unsafe_yaml::yaml_parser_set_input_string(p, text.as_ptr(), text.len() as u64);
-        let c_text = |ptr: *mut u8| {
-            (!ptr.is_null()).then(|| {
-                std::ffi::CStr::from_ptr(ptr.cast())
-                    .to_string_lossy()
-                    .into_owned()
-            })
+        let mut events = YamlEvents {
+            scalars: Vec::new(),
+            decorated: None,
         };
-        let mut scalars = Vec::new();
         loop {
             let mut event = MaybeUninit::<unsafe_yaml::yaml_event_t>::uninit();
             let e = event.as_mut_ptr();
@@ -580,20 +570,39 @@ fn yaml_scalars(text: &str) -> Option<Vec<ScalarEvent>> {
                 return None;
             }
             let kind = (*e).type_;
-            if kind == unsafe_yaml::YAML_SCALAR_EVENT {
-                let s = (*e).data.scalar;
-                scalars.push(ScalarEvent {
-                    start: usize::try_from((*e).start_mark.index).unwrap_or(usize::MAX),
-                    end: usize::try_from((*e).end_mark.index).unwrap_or(usize::MAX),
-                    tag: c_text(s.tag),
-                    value: std::slice::from_raw_parts(s.value, s.length as usize).to_vec(),
-                    style: match s.style {
-                        unsafe_yaml::YAML_PLAIN_SCALAR_STYLE => Style::Plain,
-                        unsafe_yaml::YAML_SINGLE_QUOTED_SCALAR_STYLE
-                        | unsafe_yaml::YAML_DOUBLE_QUOTED_SCALAR_STYLE => Style::Quoted,
-                        _ => Style::Block,
-                    },
-                });
+            let start = usize::try_from((*e).start_mark.index).unwrap_or(usize::MAX);
+            let (anchor, tag) = match kind {
+                unsafe_yaml::YAML_SCALAR_EVENT => {
+                    let s = (*e).data.scalar;
+                    events.scalars.push(ScalarEvent {
+                        start,
+                        end: usize::try_from((*e).end_mark.index).unwrap_or(usize::MAX),
+                        value: std::slice::from_raw_parts(s.value, s.length as usize).to_vec(),
+                        plain: s.style == unsafe_yaml::YAML_PLAIN_SCALAR_STYLE,
+                    });
+                    (s.anchor, s.tag)
+                }
+                unsafe_yaml::YAML_SEQUENCE_START_EVENT => {
+                    let s = (*e).data.sequence_start;
+                    (s.anchor, s.tag)
+                }
+                unsafe_yaml::YAML_MAPPING_START_EVENT => {
+                    let m = (*e).data.mapping_start;
+                    (m.anchor, m.tag)
+                }
+                _ => (std::ptr::null_mut(), std::ptr::null_mut()),
+            };
+            let what = if kind == unsafe_yaml::YAML_ALIAS_EVENT {
+                Some("aliases")
+            } else if !anchor.is_null() {
+                Some("anchors")
+            } else if !tag.is_null() {
+                Some("tags")
+            } else {
+                None
+            };
+            if let (None, Some(what)) = (events.decorated, what) {
+                events.decorated = Some((start, what));
             }
             unsafe_yaml::yaml_event_delete(e);
             if kind == unsafe_yaml::YAML_STREAM_END_EVENT {
@@ -601,7 +610,7 @@ fn yaml_scalars(text: &str) -> Option<Vec<ScalarEvent>> {
             }
         }
         drop(parser);
-        Some(scalars)
+        Some(events)
     }
 }
 
@@ -1840,7 +1849,7 @@ mod tests {
         let twice = edit(
             CLAIM,
             "commit: ",
-            &format!("commit: {}\ncommit: ", "0".repeat(40)),
+            &format!("commit: \"{}\"\ncommit: ", "0".repeat(40)),
         );
         assert!(problems(&twice).contains("duplicate entry"));
     }
@@ -2009,11 +2018,7 @@ mod tests {
 
     #[test]
     fn mapping_keys_are_strings() {
-        let tools = edit(
-            CHECK,
-            "  tools:\n",
-            "  tools:\n    0x10: a\n    \"16\": b\n",
-        );
+        let tools = edit(CHECK, "  tools:\n", "  tools:\n    16: a\n    \"10\": b\n");
         assert!(problems(&tools).contains("is not a string"));
     }
 
@@ -2227,7 +2232,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_scalars_take_their_yaml_core_type() {
+    fn records_use_plain_yaml() {
         let exit = |written: &str| {
             edit(
                 CHECK,
@@ -2235,36 +2240,56 @@ mod tests {
                 &format!("argv: [cargo, test, --locked]\n        exit_code: {written}\n"),
             )
         };
-        for zero in [
-            "00",
-            "!!int 00",
-            "!!int '00'",
-            "&zero 000",
-            "+0",
-            "-00",
-            "0x0",
-            "0o0",
-        ] {
+        for zero in ["0", "-0", "0.0"] {
             assert!(parse(&exit(zero)).is_ok(), "{zero}");
         }
-        for not_zero in ["\"00\"", "0b0", "-0x0", "!!str 00"] {
-            assert!(parse(&exit(not_zero)).is_err(), "{not_zero}");
-        }
-        assert!(parse(&edit(CLAIM, "version: 1", "version: 01")).is_ok());
-        assert!(parse(&edit(CLAIM, "version: 1", "version: !!int 0x1")).is_ok());
         let statement = "statement: \"`cargo test --locked` exits 0.\"";
         let huge_hex = format!("0x{}", "F".repeat(70));
-        for number in [
-            "1", "01", "+01", "-0", "0x1F", "0o17", "1e999", ".inf", "&n 01", &huge_hex,
+        for spelling in [
+            "00", "01", "+0", "+1", "-00", "0x0", "0x1F", "0o17", "0b1", "-0x1", "+0o7", &huge_hex,
         ] {
+            for text in [
+                exit(spelling),
+                edit(CLAIM, "version: 1", &format!("version: {spelling}")),
+                edit(CLAIM, statement, &format!("statement: {spelling}")),
+            ] {
+                assert!(problems(&text).contains("plain decimal"), "{spelling}");
+            }
+        }
+        let tools = "  tools:\n    cargo: 1.99.1\n";
+        assert!(CHECK.contains(tools));
+        for (decorated, what) in [
+            ("  tools: !cargo 1.99.1\n", "tags"),
+            ("  tools: ! x\n", "tags"),
+            ("  tools: !!str x\n", "tags"),
+            ("  tools: !!map\n    cargo: 1.99.1\n", "tags"),
+            ("  tools: &t\n    cargo: 1.99.1\n", "anchors"),
+        ] {
+            let found = problems(&edit(CHECK, tools, decorated));
             assert!(
-                problems(&edit(CLAIM, statement, &format!("statement: {number}")))
-                    .contains("statement"),
-                "{number}"
+                found.contains(&format!("records do not use {what}")),
+                "{decorated}"
             );
         }
+        for (spelling, what) in [
+            ("!!int 1", "tags"),
+            ("!!int\n  1", "tags"),
+            ("&v 1", "anchors"),
+            ("!!str 1", "tags"),
+        ] {
+            let found = problems(&edit(CLAIM, "version: 1", &format!("version: {spelling}")));
+            assert!(
+                found.contains(&format!("records do not use {what}")),
+                "{spelling}"
+            );
+        }
+        let aliased = edit(CLAIM, "principal: ", "principal: &p ");
+        let aliased = format!("{aliased}x-alias: *p\n");
+        assert!(problems(&aliased).contains("records do not use anchors"));
+        let alias_only = edit(CLAIM, statement, "statement: *p");
+        assert!(problems(&alias_only).contains("records do not use aliases"));
         let nines = "9".repeat(310);
-        for number in ["&n\n      01", "!!int\n      01", &nines] {
+        for number in ["1", "1e999", ".inf", &nines] {
             assert!(
                 problems(&edit(CLAIM, statement, &format!("statement: {number}")))
                     .contains("statement"),
@@ -2272,21 +2297,7 @@ mod tests {
             );
         }
         let quoted_nines = format!("\"{nines}\"");
-        for text in ["&n\n      \"01\"", "&n !!str\n      01", &quoted_nines] {
-            assert!(
-                parse(&edit(CLAIM, statement, &format!("statement: {text}"))).is_ok(),
-                "{text}"
-            );
-        }
-        for binary in ["!!int 0b1", "!!int \"0b1\"", "!!int |\n  1"] {
-            assert!(
-                problems(&edit(CLAIM, "version: 1", &format!("version: {binary}")))
-                    .contains("not a YAML 1.2 Core integer"),
-                "{binary}"
-            );
-        }
-        assert!(parse(&edit(CLAIM, "version: 1", "version: &v\n  01")).is_ok());
-        for text in ["\"01\"", "!!str 01", "0b1", "-0x1", "'0b1'", "0x", "1_000"] {
+        for text in ["\"01\"", "'0b1'", "0x", "1_000", "0b2", &quoted_nines] {
             assert!(
                 parse(&edit(CLAIM, statement, &format!("statement: {text}"))).is_ok(),
                 "{text}"
@@ -2301,10 +2312,6 @@ mod tests {
             assert_eq!(ran.units[0].steps[0].argv[1], arg);
         }
         assert_eq!(core_int("0x1F").as_deref(), Some("31"));
-        assert_eq!(
-            core_int("0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF").as_deref(),
-            Some("87112285931760246646623899502532662132735")
-        );
         assert_eq!(core_int("-000").as_deref(), Some("0"));
         assert_eq!(core_int("0x"), None);
         assert_eq!(infinite_float("-1e999").as_deref(), Some("-.inf"));

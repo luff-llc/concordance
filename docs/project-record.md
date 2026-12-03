@@ -53,10 +53,12 @@ commit lives) and `commit`: a full lowercase 40-character SHA-1 or 64-character 
 An abbreviated commit is rejected, as it is in a catalog verification (see
 [format](format.md)).
 
-Plain scalars are typed by the YAML 1.2 Core schema, as the published schema's validators
-read them: `01`, `0x1F` and `!!int 00` are integers, so `exit_code: 00` is 0 and
-`statement: 01` is not text, while `!!int 0b1` (binary is not Core) is rejected. Quote a
-value that must stay text, including a commit made only of decimal digits.
+Records are written in a YAML subset that every YAML schema types the same way, so the
+published schema reads them as `concordance::project_record` does. A record uses no
+anchors (`&a`), aliases (`*a`) or tags (`!!int`, `!!str`, `!x`, `!`), and writes every
+integer in plain decimal: `0`, `42`, `-1`, never `01`, `+1`, `0x1F`, `0o17` or `0b1`. A
+record that breaks either rule is rejected, naming the line. Quote text that looks like a
+number, including a commit made only of decimal digits.
 
 ## Claim
 

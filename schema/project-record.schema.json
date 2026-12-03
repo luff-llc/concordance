@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:concordance:project-record:1",
   "title": "Concordance project record",
-  "description": "One claim (claims/<id>.yaml) or one check (checks/<id>.yaml). Both name a repository and a full commit SHA. Rules a schema cannot express (outcome consistency, exit codes, attribution by author kind, claim references) are in docs/project-record.md and enforced by concordance::project_record.",
+  "description": "One claim (claims/<id>.yaml) or one check (checks/<id>.yaml). Both name a repository and a full commit SHA. Rules a schema cannot express (outcome consistency, exit codes, attribution by author kind, claim references) are in docs/project-record.md and enforced by concordance::project_record. Records are written in a YAML subset that every YAML schema types alike: no anchors, aliases or tags, and every integer in plain decimal (0, 42, -1; never 01, +1, 0x1F, 0o17 or 0b1); quote text that looks like a number.",
   "anyOf": [
     {
       "$ref": "#/$defs/claim"
