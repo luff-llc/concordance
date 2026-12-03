@@ -1,0 +1,36 @@
+# A claim: what its author says holds at one exact commit, split into units a check can
+# reach separately. Synthetic example.
+record: claim
+version: 1
+id: widget.release-checks-pass
+repository: https://git.example.org/example/widget
+commit: 34ef75b242c7a9c3d156b9cabed43b83eadc783e
+at: 2026-12-01
+statement: >-
+  Every release check of the widget project passes at
+  34ef75b242c7a9c3d156b9cabed43b83eadc783e.
+attribution:
+  principal: example-maintainer
+  author:
+    kind: agent
+    id: implementer-agent
+  harness: example-harness
+  model: example-model-1
+  delegator: example-coordinator
+  source:
+    system: example-forge
+    account: implementer-bot
+units:
+  - id: unit-tests
+    statement: "`cargo test --locked` exits 0."
+  - id: lint
+    statement: "`cargo clippy --locked --all-targets` exits 0 with no warnings."
+  - id: settings-screen
+    statement: The settings screen renders its empty state as the catalog entry describes.
+    requires: [capture]
+  - id: linux-packaging
+    statement: "`scripts/package.sh` builds the Linux package."
+sources:
+  - kind: url
+    ref: https://git.example.org/example/widget/pulls/42
+    note: The pull request that makes the claim.

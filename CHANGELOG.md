@@ -2,6 +2,14 @@
 
 ## 0.4.0-dev
 
+- Project records: a claim (what holds at an exact commit, in named units) and a check
+  (what someone ran against it, per unit: method or argv, observed exit code, outcome,
+  environment and evidence references), one YAML file per immutable ID under `claims/`
+  and `checks/`. Outcomes (passed, failed, partial, not-run), independence and
+  verification are derived; a check imported from another system's report
+  (`basis: reported`) never verifies. Schema `schema/project-record.schema.json`, API
+  `concordance::project_record`, guide `docs/project-record.md`, and
+  `cargo run --example validate_record`. Catalogs are unchanged.
 - "Verified" is a checkable rule. A platform record counts as verified only when its
   `verification` names a verifier other than `implemented_by` (compared case-insensitively
   through lowercase, uppercase and lowercase again, so `ß` matches `SS`; stricter than
