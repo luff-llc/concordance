@@ -34,12 +34,17 @@ impl RecordCheckout {
     /// checkout itself must not be a link, and nothing inside it is followed.
     pub fn open(path: &Path) -> Result<Self> {
         let path = std::path::absolute(path)?;
-        let mut parts = path.components();
-        let last = match parts.next_back() {
-            Some(Component::Normal(name)) => name,
-            _ => return Err("invalid checkout path".into()),
+        // A path ending in `..` or naming the root has no final name to check for a link;
+        // resolve it whole and open the result.
+        let (parent, last) = match path.components().next_back() {
+            Some(Component::Normal(name)) => (
+                path.parent()
+                    .ok_or("invalid checkout path")?
+                    .canonicalize()?,
+                Some(name.to_owned()),
+            ),
+            _ => (path.canonicalize()?, None),
         };
-        let parent = parts.as_path().canonicalize()?;
         let root = parent.ancestors().last().ok_or("missing filesystem root")?;
         let mut dir = open_ambient_dir(root, ambient_authority())?;
         for part in parent.strip_prefix(root)?.components() {
@@ -48,9 +53,13 @@ impl RecordCheckout {
                 _ => return Err("invalid checkout path".into()),
             };
         }
-        let dir = match open_dir_nofollow(&dir, Path::new(last)) {
+        let Some(last) = last else {
+            return Ok(Self(dir));
+        };
+        let named = parent.join(&last);
+        let dir = match open_dir_nofollow(&dir, Path::new(&last)) {
             Ok(dir) => dir,
-            Err(_) if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) => {
+            Err(_) if std::fs::symlink_metadata(&named).is_ok_and(|m| m.is_symlink()) => {
                 return Err(format!(
                     "checkout {} is a symbolic link; pass the folder it points to",
                     path.display()
@@ -250,6 +259,12 @@ mod tests {
         let through = RecordCheckout::open(&parent_link.join("pinned"));
         fs::remove_file(&parent_link)?;
         assert!(through?.load_record("check.yaml").is_ok());
+        // A trailing slash on a linked checkout still names the link.
+        let slash = RecordCheckout::open(Path::new(&format!("{}/", path.join("linked").display())));
+        assert!(slash.is_err_and(|e| e.to_string().contains("symbolic link")));
+        // `..` and the root resolve as before.
+        assert!(RecordCheckout::open(&fixture.join("attachments/..")).is_ok());
+        assert!(RecordCheckout::open(Path::new("/")).is_ok());
         assert!(checkout.load_record("linked/check.yaml").is_err());
         assert!(checkout.load_record("check.yaml").is_err());
         let fifo = path.join("pipe");
