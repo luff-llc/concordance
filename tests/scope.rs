@@ -506,3 +506,244 @@ fn sync_skips_targets_outside_scope_and_follows_unled_entries_from_any_platform(
     ));
     assert!(android.contains("reader.open-book"), "{android}");
 }
+
+#[test]
+fn gate_ignores_baseline_citations_outside_platform_scope() {
+    let f = Fixture::new("tests/fixtures");
+    f.config(|c| c + "\n[source_globs.ios]\nuser_visible = ['*.swift']\n");
+    f.mutate("reader", |v| {
+        v[1]["applies_to"] = json!(["android"]);
+        v[1]["platforms"]
+            .as_object_mut()
+            .expect("platforms")
+            .remove("ios");
+        v[1]["details"] = json!([{
+            "id": "shortcut-label",
+            "kind": "copy",
+            "spec": {"text": "Shortcut label", "copy": {"text": "Open"}},
+            "baseline": ["Shortcuts.swift"]
+        }]);
+    });
+    fs::write(f.path("native/Shortcuts.swift"), "let shortcut = 1\n").expect("source");
+    f.git(&["init", "-q"]);
+    let base = f.commit("base");
+    fs::write(f.path("native/Shortcuts.swift"), "let shortcut = 2\n").expect("source");
+    f.mutate("reader", |v| {
+        v[1]["platforms"]["android"]["notes"] = json!("Updated.")
+    });
+    let head = f.commit("Update shortcut and Android notes");
+    let output = f.cli(
+        "gate",
+        &["--platform", "ios", "--base", &base, "--head", &head],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(
+        text(&output).contains("not cited by any entry"),
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
+fn enforced_gate_compares_entry_content_across_area_renames() {
+    let f = Fixture::new("tests/fixtures");
+    f.config(|c| c + "\n[source_globs.ios]\nuser_visible = ['Reader.swift']\n");
+    f.git(&["init", "-q"]);
+    let base = f.commit("base");
+    fs::write(f.path("native/Reader.swift"), "struct Reader {}\n").expect("source");
+    fs::rename(
+        f.path("catalog/search.yaml"),
+        f.path("catalog/discovery.yaml"),
+    )
+    .expect("move area");
+    let head = f.commit("Change Reader and rename search area");
+    let gate = |head: &str| {
+        f.cli(
+            "gate",
+            &["--platform", "ios", "--base", &base, "--head", head],
+        )
+    };
+    let output = gate(&head);
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    f.mutate("discovery", |v| {
+        v[0]["notes"] = json!(["Document the Reader change."])
+    });
+    let head = f.commit("Update moved entry");
+    let output = gate(&head);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+}
+
+#[test]
+fn gate_resolves_flavour_citations_with_their_parent_prefix() {
+    let f = Fixture::new("tests/fixtures");
+    f.config(|c| {
+        c.replace(
+            "android = \"native\"",
+            "android = \"native\"\neink = { root = \"native\", inherits = \"android\" }",
+        ) + "\n[path_prefixes]\nandroid = 'standard/'\neink = 'eink/'\n[source_globs.eink]\nuser_visible = ['*.kt']\n"
+    });
+    f.mutate("reader", |v| {
+        v[0]["platforms"]["android"]["source"] = json!(["standard/Reader.kt"]);
+    });
+    let output = f.cli("validate", &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    f.git(&["init", "-q"]);
+    let base = f.commit("base");
+    fs::write(
+        f.path("native/Reader.kt"),
+        "class Reader(val title: String)\n",
+    )
+    .expect("source");
+    f.mutate("reader", |v| {
+        v[0]["platforms"]["android"]["notes"] = json!("Reader now has a title.");
+    });
+    let head = f.commit("Update the shared reader");
+    let gate = |mode: &str| {
+        f.cli(
+            "gate",
+            &[
+                "--platform",
+                "eink",
+                "--base",
+                &base,
+                "--head",
+                &head,
+                "--files",
+                mode,
+            ],
+        )
+    };
+    for mode in ["enforce", "report", "off"] {
+        let output = gate(mode);
+        assert_eq!(output.status.code(), Some(0), "{mode}: {}", text(&output));
+        let report = text(&output);
+        let expected = if mode == "off" {
+            "0 user-visible"
+        } else {
+            "catalog updated for `reader.open-book`"
+        };
+        assert!(report.contains(expected), "{report}");
+    }
+    // File checks that are off do not resolve citations, even in a structurally valid catalog
+    // whose evidence has not been validated.
+    f.mutate("reader", |v| {
+        v[0]["platforms"]["android"]["source"] = json!(["Reader.kt"])
+    });
+    let output = gate("off");
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+}
+
+#[test]
+fn sync_ignores_copy_outside_source_platform_scope() {
+    let f = Fixture::new("tests/fixtures");
+    f.mutate("reader", |v| {
+        v[1]["applies_to"] = json!(["android"]);
+        v[1]["platforms"]
+            .as_object_mut()
+            .expect("platforms")
+            .remove("ios");
+        v[1]["details"] = json!([{
+            "id": "menu-label",
+            "kind": "copy",
+            "spec": {"text": "Menu label", "copy": {"text": "Only on Android"}},
+            "platforms": {"android": {"status": "implemented"}}
+        }]);
+    });
+    fs::write(
+        f.path("native/Unrelated.swift"),
+        "let message = \"Only on Android\"\n",
+    )
+    .expect("source");
+    f.git(&["init", "-q"]);
+    let base = f.commit("base");
+    f.config(|c| format!("{c}\n[baselines.ios]\ncommit = '{base}'\n"));
+    fs::write(
+        f.path("native/Unrelated.swift"),
+        "let message = \"Welcome\"\n",
+    )
+    .expect("source");
+    f.commit("Change unrelated iOS copy");
+    let output = f.cli(
+        "sync",
+        &["--platform-from", "ios", "--platform-to", "android"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    assert!(
+        !text(&output).contains("reader.native-menu#menu-label"),
+        "{}",
+        text(&output)
+    );
+}
+
+#[test]
+fn proposal_accepts_flavour_tracking_edits_with_an_inherited_surface_review() {
+    let f = Fixture::new("tests/surface-fixtures");
+    f.config(|c| {
+        c.replace(
+            "android = \"android\"",
+            "android = \"android\"\neink = { root = \"android\", inherits = \"android\" }",
+        )
+        .replace(
+            "[surfaces.\"widget.medium\"]\ntitle = \"Medium widget\"\nplatforms = [\"ios\", \"android\"]",
+            "[surfaces.\"widget.medium\"]\ntitle = \"Medium widget\"\nplatforms = [\"ios\", \"android\", \"eink\"]",
+        )
+    });
+    f.mutate("widgets", |v| {
+        let surface = &mut v[0]["platforms"]["android"]["surfaces"]["widget.medium"];
+        surface["implemented_by"] = json!("engineer");
+        surface["verification"] = json!({
+            "by": "reviewer", "at": "2026-11-01",
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "journeys": ["Open the widget"]
+        });
+    });
+    let plan = f.path("proposal.toml");
+    let run = |target: &str, changes: &str| {
+        fs::write(
+            &plan,
+            format!("version=1\n[[edit]]\ntarget='{target}'\nplatform='eink'\nset={changes}\n"),
+        )
+        .expect("proposal");
+        f.cli("propose", &[plan.to_str().expect("path")])
+    };
+    let output = run(
+        "widgets.now-playing",
+        "{status='partial', notes='Track the rollout'}",
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    assert!(text(&output).contains("Track the rollout"));
+    f.mutate("widgets", |v| {
+        v[0]["platforms"]["eink"] = json!({"status": "partial", "notes": "Track the rollout"});
+    });
+    let output = run("widgets.now-playing@widget.medium", "{status='missing'}");
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    assert!(text(&output).contains("independently recorded verification"));
+}
+
+#[test]
+fn flavour_only_surface_accepts_null_source() {
+    let f = Fixture::new("tests/surface-fixtures");
+    f.config(|c| {
+        c.replace(
+            "android = \"android\"",
+            "android = \"android\"\neink = { root = \"android\", inherits = \"android\" }",
+        ) + "\n[surfaces.eink-tile]\ntitle = 'E-ink tile'\nplatforms = ['eink']\n"
+    });
+    f.mutate("widgets", |v| {
+        v[0]["surfaces"]
+            .as_array_mut()
+            .expect("surfaces")
+            .push(json!("eink-tile"));
+        v[0]["platforms"]["eink"] = json!({
+            "status": "partial",
+            "surfaces": {"eink-tile": {"status": "implemented", "source": null}}
+        });
+    });
+    let output = f.cli("validate", &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    let entry = entry_json(&f, "widgets.now-playing");
+    assert_eq!(
+        entry["platforms"]["eink"]["surfaces"]["eink-tile"],
+        json!({"status": "implemented"})
+    );
+}

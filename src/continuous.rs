@@ -514,7 +514,15 @@ impl Catalog {
                     lines(
                         git(
                             &self.directory,
-                            &["diff", "--name-only", &base, &head, "--", ":/"],
+                            &[
+                                "diff",
+                                "--name-only",
+                                "--no-renames",
+                                &base,
+                                &head,
+                                "--",
+                                ":/",
+                            ],
                         )
                         .map_err(|e| {
                             format!("catalog repository: {e} (the range must exist there too)")
@@ -551,37 +559,22 @@ impl Catalog {
             .iter()
             .filter_map(|p| p.strip_prefix(catalog_prefix.as_str()).map(str::to_owned))
             .collect();
-        let globs = self.config.source_globs.get(platform);
+        let globs = self
+            .config
+            .source_globs
+            .get(platform)
+            .filter(|_| modes.files != GateMode::Off);
         let mut patterns: Vec<&String> = globs
             .map(|g| g.user_visible().iter().chain(g.strings()).collect())
             .unwrap_or_default();
         if patterns.is_empty() {
             patterns = globs.map(|g| g.all().iter().collect()).unwrap_or_default();
         }
-        let mut cited: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        // Inherited copies count: a flavour's file is cited through its parent's record.
-        for (label, p, record) in self.records() {
-            if p != platform || record.out_of_scope {
-                continue;
-            }
-            for reference in crate::validation::evidence_refs(record) {
-                let path = self.evidence_relative(platform, reference)?.to_owned();
-                cited
-                    .entry(path)
-                    .or_default()
-                    .insert(split_target(&label).0.to_owned());
-            }
-        }
-        if platform == self.config.report.baseline {
-            for entry in self.entries.values() {
-                for detail in &entry.details {
-                    for reference in &detail.baseline {
-                        let path = self.evidence_relative(platform, reference)?.to_owned();
-                        cited.entry(path).or_default().insert(entry.id.clone());
-                    }
-                }
-            }
-        }
+        let cited = if modes.files == GateMode::Off {
+            BTreeMap::new()
+        } else {
+            self.gate_citations(platform)?
+        };
         let changed_areas: BTreeSet<&String> = self
             .area_files
             .iter()
@@ -589,9 +582,6 @@ impl Catalog {
             .map(|(area, _)| area)
             .collect();
         let any_area = !changed_areas.is_empty();
-        if modes.files == GateMode::Off {
-            patterns.clear();
-        }
         // Enforced file checks are judged per entry (range mode): a cited file needs one of
         // its entries to change, and an uncited one needs a trailer.
         let strict = modes.files == GateMode::Enforce;
@@ -706,33 +696,89 @@ impl Catalog {
         })
     }
 
-    /// IDs of entries whose content differs between two revisions of the changed area files
-    /// (catalog-relative paths), including added and removed entries.
-    fn changed_entries(&self, changed: &[String], base: &str, head: &str) -> BTreeSet<String> {
-        let read = |rev: &str, file: &str| -> BTreeMap<String, serde_json::Value> {
-            git(&self.directory, &["show", &format!("{rev}:./{file}")])
-                .ok()
-                .and_then(|bytes| serde_yaml::from_slice::<serde_yaml::Value>(&bytes).ok())
-                .and_then(|v| serde_json::to_value(v).ok())
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|e| Some((e.get("id")?.as_str()?.to_owned(), e)))
-                .collect()
-        };
-        let mut out = BTreeSet::new();
-        for file in changed
+    fn gate_citations(&self, platform: &str) -> Result<BTreeMap<String, BTreeSet<String>>> {
+        let mut cited: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let records = self.records();
+        let inherited: BTreeSet<_> = records
             .iter()
-            .filter(|f| self.area_files.values().any(|a| a == *f))
+            .filter(|(_, _, record)| record.inherited)
+            .map(|(label, platform, _)| (label.as_str(), *platform))
+            .collect();
+        for (label, _, record) in records
+            .iter()
+            .filter(|(_, p, record)| *p == platform && !record.out_of_scope)
         {
-            let (before, after) = (read(base, file), read(head, file));
-            for id in before.keys().chain(after.keys()) {
-                if before.get(id) != after.get(id) {
-                    out.insert(id.clone());
+            // Whole copies (including their surfaces) use the prefix of the authoring platform.
+            let owner = label
+                .split_once('@')
+                .map_or(label.as_str(), |(owner, _)| owner);
+            let mut origin = platform;
+            while inherited.contains(&(owner, origin)) {
+                let Some(parent) = self.config.platforms[origin].inherits() else {
+                    break;
+                };
+                origin = parent;
+            }
+            for reference in crate::validation::evidence_refs(record) {
+                let path = self.evidence_relative(origin, reference)?.to_owned();
+                cited
+                    .entry(path)
+                    .or_default()
+                    .insert(split_target(label).0.to_owned());
+            }
+        }
+        if platform == self.config.report.baseline {
+            for entry in self
+                .entries
+                .values()
+                .filter(|entry| entry.applies(platform))
+            {
+                for detail in &entry.details {
+                    for reference in &detail.baseline {
+                        let path = self.evidence_relative(platform, reference)?.to_owned();
+                        cited.entry(path).or_default().insert(entry.id.clone());
+                    }
                 }
             }
         }
-        out
+        Ok(cited)
+    }
+
+    /// Compare entries by ID across all changed area files, even if an entry moved.
+    fn changed_entries(&self, changed: &[String], base: &str, head: &str) -> BTreeSet<String> {
+        let read = |rev: &str| -> BTreeMap<String, serde_json::Value> {
+            let nested = git(
+                &self.directory,
+                &["cat-file", "-t", &format!("{rev}:./catalog")],
+            )
+            .is_ok_and(|kind| kind == b"tree\n");
+            let dir = if nested {
+                Path::new("catalog")
+            } else {
+                Path::new("")
+            };
+            changed
+                .iter()
+                .filter(|file| {
+                    let path = Path::new(file);
+                    path.parent() == Some(dir) && crate::is_area_yaml(path, nested)
+                })
+                .filter_map(|file| {
+                    let bytes = git(&self.directory, &["show", &format!("{rev}:./{file}")]).ok()?;
+                    let rows: Vec<serde_yaml::Value> = serde_yaml::from_slice(&bytes).ok()?;
+                    serde_json::to_value(rows).ok()?.as_array().cloned()
+                })
+                .flatten()
+                .filter_map(|entry| Some((entry.get("id")?.as_str()?.to_owned(), entry)))
+                .collect()
+        };
+        let (before, after) = (read(base), read(head));
+        before
+            .keys()
+            .chain(after.keys())
+            .filter(|id| before.get(*id) != after.get(*id))
+            .cloned()
+            .collect()
     }
 
     /// Surface findings that a change introduces: declarations new at head that are
@@ -915,8 +961,8 @@ impl Catalog {
             let Some(entry) = self.entries.get(entry_id) else {
                 continue;
             };
-            // An entry with an explicit lead is followed only from that platform.
-            if entry.lead.as_deref().is_some_and(|lead| lead != from) {
+            // Follow only applicable source platforms, honoring a lead when set.
+            if !entry.applies(from) || entry.lead.as_deref().is_some_and(|lead| lead != from) {
                 continue;
             }
             let record = match detail_id {

@@ -198,10 +198,7 @@ impl Catalog {
         let mut files = fs::read_dir(&data_dir)?
             .map(|e| e.map(|e| e.path()))
             .collect::<std::io::Result<Vec<_>>>()?;
-        files.retain(|p| {
-            matches!(p.extension().and_then(|e| e.to_str()), Some("yaml" | "yml"))
-                && (nested || p.file_name().and_then(|s| s.to_str()) != Some("tokens.yaml"))
-        });
+        files.retain(|p| is_area_yaml(p, nested));
         files.sort();
         // A fresh `init` catalog has an empty `catalog/` directory and is valid.
         if files.is_empty() && !nested && !allow_blank {
@@ -1025,12 +1022,14 @@ fn inherit(
             if scope.is_some_and(|s| !s.contains(child)) {
                 continue;
             }
-            let Some(base) = map.get(parent).and_then(Value::as_object).cloned() else {
-                continue;
-            };
-            let base_surfaces = surface_base(&base, child, surfaces);
+            let base = map.get(parent).and_then(Value::as_object).cloned();
+            let base_surfaces = base
+                .as_ref()
+                .and_then(|base| surface_base(base, child, surfaces));
             if !map.contains_key(child) {
-                let mut record = base.clone();
+                let Some(mut record) = base else {
+                    continue;
+                };
                 record.remove("surfaces");
                 if let Some(kept) = base_surfaces {
                     record.insert("surfaces".into(), Value::Object(kept));
@@ -1042,10 +1041,10 @@ fn inherit(
             let Some(own) = map.get_mut(child).and_then(Value::as_object_mut) else {
                 continue;
             };
-            merge(own, &base);
-            // `surfaces: null` drops every inherited surface record.
-            let explicit_null = own.get("surfaces").is_some_and(Value::is_null);
-            if let (Some(kept), false) = (base_surfaces, explicit_null) {
+            if let Some(base) = base {
+                merge(own, &base);
+            }
+            if let Some(kept) = base_surfaces {
                 let target = own
                     .entry("surfaces")
                     .or_insert_with(|| Value::Object(Map::new()));
@@ -1059,17 +1058,18 @@ fn inherit(
                                 if let Value::Object(parent_record) = &parent_record {
                                     merge(own_record, parent_record);
                                 }
-                                own_record.retain(|_, v| !v.is_null());
                             }
                             Some(_) => {} // null: this surface is not inherited
                         }
                     }
-                    target.retain(|_, v| !v.is_null());
                 }
             }
-            // `surfaces: {id: null}` with nothing to inherit for that surface.
+            // Explicit nulls unset surfaces or their fields, including flavour-only surfaces.
             if let Some(Value::Object(target)) = own.get_mut("surfaces") {
                 target.retain(|_, v| !v.is_null());
+                for record in target.values_mut().filter_map(Value::as_object_mut) {
+                    record.retain(|_, v| !v.is_null());
+                }
             }
             // An explicit null unsets a parent key.
             own.retain(|_, value| !value.is_null());
@@ -1117,6 +1117,12 @@ fn safe_relative(path: &str, allow_dot: bool) -> bool {
         && Path::new(path)
             .components()
             .all(|c| matches!(c, Component::Normal(_)) || (allow_dot && c == Component::CurDir))
+}
+fn is_area_yaml(path: &Path, nested: bool) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("yaml" | "yml")
+    ) && (nested || path.file_name().and_then(|s| s.to_str()) != Some("tokens.yaml"))
 }
 fn safe_area(area: &str) -> bool {
     !area.is_empty()
