@@ -72,7 +72,10 @@ pub(super) fn capture_file(
 }
 impl UiCatalog {
     pub fn load(directory: impl AsRef<Path>) -> Result<Self> {
-        let catalog = Catalog::load(directory)?;
+        Self::from_catalog(Catalog::load(directory)?)
+    }
+
+    pub(crate) fn from_catalog(catalog: Catalog) -> Result<Self> {
         let tokens: Tokens = load_yaml(
             &catalog.directory.join("tokens.yaml"),
             include_str!("../../schema/tokens.schema.json"),

@@ -23,6 +23,26 @@
   stricter than 0.3 for platforms with `user_visible` or `strings` globs and for the plain
   list form; use `files = "report"` for the old, area-level rule. `--patch` keeps the
   area-level rule. Files cited only through an inherited (flavour) record count as cited.
+- Project records: a claim (what holds at an exact commit, in named units) and a check
+  (what someone ran against it, per unit: method or argv, observed exit code, outcome,
+  environment and evidence references), one YAML file per immutable ID under `claims/`
+  and `checks/`. Outcomes (passed, failed, partial, not-run), independence and
+  verification are derived; a check imported from another system's report
+  (`basis: reported`) never verifies. Schema `schema/project-record.schema.json`, API
+  `concordance::project_record`, guide `docs/project-record.md`, and
+  `cargo run --example validate_record`. Catalogs are unchanged.
+- "Verified" is a checkable rule. A platform record counts as verified only when its
+  `verification` names a verifier other than `implemented_by` (compared case-insensitively
+  through lowercase, uppercase and lowercase again, so `ß` matches `SS`; stricter than
+  Unicode case folding, so `ı` also matches `I`), pins the exact commit reviewed (`commit`, a full SHA)
+  and has non-blank captures or journeys. `validate`, `gate` and `track` now reject a
+  `verification` without `commit`, with an abbreviated `commit`, with neither captures
+  nor journeys, or with a blank capture or journey.
+- `track`: a carried entry is `ready` only when every built platform is verified or
+  not applicable; an implemented but unverified (or unrecorded) platform is not ready.
+  JSON adds `unverified` (platform -> reason) to each carried entry, and Markdown prints
+  the reason in the Ready column. Consumers that read `ready` (Edition's parity check)
+  see releases carrying unverified entries as not ready.
 
 ## 0.3.0 (2026-11-25)
 

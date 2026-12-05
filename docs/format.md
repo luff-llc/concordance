@@ -538,7 +538,7 @@ platforms:
     verification:
       by: agy                    # reviewer ID; must differ from implemented_by
       at: 2026-11-20             # YYYY-MM-DD
-      commit: 0123abc            # target commit reviewed (hex, optional)
+      commit: 0123456789abcdef0123456789abcdef01234567  # exact target commit reviewed (full SHA)
       baseline_commit: 6c29f3e   # baseline commit compared against (hex, optional)
       captures: [now-playing.playing, build/reviews/2026-11-20/player.png]
       journeys: [app/src/androidTest/PlayerJourney.kt#PlayerJourney.skipForward]
@@ -547,7 +547,14 @@ platforms:
 
 `verified` is derived, never stored. A record is verified only when its status is
 implemented, `implemented_by` is recorded, `verification` is present, `by` differs
-from `implemented_by`, and the record has the evidence the entry requires.
+from `implemented_by` (ignoring surrounding space and case: both IDs are lowercased,
+uppercased and lowercased again, so `ß`, `ẞ` and `SS` match and `ſ` matches `s`; this is
+stricter than Unicode case folding, so `ı` also matches `I`),
+`commit` pins the exact commit reviewed (a full 40- or 64-character SHA, never an
+abbreviation), `captures` or `journeys` names at least one item with an ASCII letter or digit
+(anything else, including whitespace and invisible code points such as `U+200B`, `U+3164`
+or `U+2800`, is blank), and the record has the evidence the entry requires. Anything
+else is unverified, and a release carrying it is not ready (see `track`).
 
 An entry's optional `verify_requires: [capture, journey]` names that evidence. The
 default is inferred: an entry whose interactions change state (non-empty
@@ -557,17 +564,20 @@ capture key `screen.state` (for the record's platform, resolved through UI contr
 or a file path relative to the repository root. In UI reports, a capture key whose
 capture is skipped or missing withdraws verification (see [UI contracts](ui.md)).
 
-`validate` rejects verification without `implemented_by`, a verifier equal to it, verification on a `missing`
-or `not-applicable` record, invalid dates, non-hexadecimal commits, missing capture
-files, missing journey files, and capture keys that are not declared screen states.
-Existing catalogs need no change: `shipped` without `verification` reads as
-implemented and unverified.
+`validate` (and every command that loads the catalog, including `gate` and `track`)
+rejects verification without `implemented_by`, a verifier equal to it, without a
+`commit` or with an abbreviated one, with neither captures nor journeys, with a blank
+capture or journey, verification on
+a `missing` or `not-applicable` record, invalid dates, non-hexadecimal commits, missing
+capture files, missing journey files, and capture keys that are not declared screen
+states. Catalogs without `verification` need no change: `shipped`
+without it reads as implemented and unverified.
 
 Reports never print a single "shipped" total. The summary and area table show
 implemented, verified, partial and missing counts, and a **Claimed shipped but
 unverified** table lists every implemented target entry without independent
-verification, with the reason (no record, no captures or journeys, verifier is the
-implementer, or a skipped/missing capture).
+verification, with the reason (no record, no captures or journeys, no exact commit,
+verifier is the implementer, or a skipped/missing capture).
 
 ## Detail items
 

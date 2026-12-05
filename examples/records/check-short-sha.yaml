@@ -1,0 +1,65 @@
+# Rejected: the commit is abbreviated, so it does not pin what was checked. Synthetic example.
+record: check
+version: 1
+id: widget.release-checks-pass.checker-2026-12-01
+claim: widget.release-checks-pass
+repository: https://git.example.org/example/widget
+commit: 34ef75b
+at: 2026-12-01
+attribution:
+  principal: example-maintainer
+  author:
+    kind: agent
+    id: checker-agent
+  harness: other-harness
+  model: unknown
+  delegator: example-coordinator
+  source:
+    system: example-forge
+    account: checker-bot
+environment:
+  os: macOS 15
+  arch: arm64
+  runner: local
+  clean_worktree: true
+  tools:
+    cargo: 1.99.1
+units:
+  - unit: unit-tests
+    outcome: passed
+    steps:
+      - method: command
+        argv: [cargo, test, --locked]
+        exit_code: 0
+        outcome: passed
+    evidence:
+      - kind: file
+        ref: logs/cargo-test.txt
+        sha256: 9143a62f1bce60cb997d8275c50548b8b93cc0cd560f8bf21321116d63da63e3
+  - unit: lint
+    outcome: passed
+    steps:
+      - method: command
+        argv: [cargo, clippy, --locked, --all-targets]
+        exit_code: 0
+        outcome: passed
+    evidence:
+      - kind: url
+        ref: https://git.example.org/example/widget/pulls/42#comment-7
+  - unit: settings-screen
+    outcome: passed
+    steps:
+      - method: capture
+        capture: settings.empty
+        outcome: passed
+    evidence:
+      - kind: catalog-verification
+        ref: spec/product
+        entry: settings.open
+        platform: ios
+        note: The existing catalog verification record for this capture.
+      - kind: ui-review
+        ref: build/reviews/settings.review.json
+  - unit: linux-packaging
+    outcome: not-run
+    reason: The checker had no Linux machine.

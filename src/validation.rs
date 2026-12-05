@@ -389,6 +389,41 @@ impl Catalog {
         }
     }
 
+    /// Finish validation against the already-loaded candidate, including UI contracts.
+    pub fn finish_validation(
+        self,
+        mut report: ValidationReport,
+        options: RootOptions,
+        strict: bool,
+    ) -> Result<ValidationReport> {
+        let evidence = self.validate_evidence(&options.with_env(&self));
+        report.errors.extend(evidence.errors);
+        report.unchecked.extend(evidence.unchecked);
+        if self.directory.join("tokens.yaml").exists() || self.directory.join("screens").exists() {
+            match crate::ui::UiCatalog::from_catalog(self) {
+                Ok(ui) => {
+                    report.errors.extend(ui.verification_issues());
+                    report.warnings.extend(ui.motion_token_warnings());
+                }
+                Err(error) => report.errors.push(Issue {
+                    group: "ui".into(),
+                    entry: String::new(),
+                    platform: String::new(),
+                    reference: String::new(),
+                    message: error.to_string(),
+                }),
+            }
+        }
+        report.sort();
+        if strict {
+            report = report.strict();
+        }
+        if !report.errors.is_empty() {
+            return Err(Box::new(report));
+        }
+        Ok(report)
+    }
+
     /// Validate recoverable structure and evidence together, even when some entries are invalid.
     pub fn validate(
         directory: impl AsRef<Path>,
@@ -459,7 +494,11 @@ pub(crate) fn check_platform(
             ),
         );
     }
-    if record.implemented_by.is_none() {
+    if record
+        .implemented_by
+        .as_deref()
+        .is_none_or(|by| by.trim().is_empty())
+    {
         report.error(
             "verification",
             entry,
@@ -468,13 +507,66 @@ pub(crate) fn check_platform(
             "verification requires implemented_by",
         );
     }
-    if record.implemented_by.as_deref() == Some(v.by.as_str()) {
+    if v.by.trim().is_empty() {
+        report.error(
+            "verification",
+            entry,
+            platform,
+            "",
+            "verification must name its verifier (by)",
+        );
+    }
+    if record
+        .implemented_by
+        .as_deref()
+        .is_some_and(|by| schema::same_identity(by, &v.by))
+    {
         report.error(
             "verification",
             entry,
             platform,
             &v.by,
             "verifier must differ from implemented_by",
+        );
+    }
+    match v.commit.as_deref() {
+        None => report.error(
+            "verification",
+            entry,
+            platform,
+            "",
+            "verification must pin the exact commit it checked (commit: full SHA)",
+        ),
+        Some(commit) if schema::valid_commit(commit) && !schema::exact_commit(commit) => report
+            .error(
+                "verification",
+                entry,
+                platform,
+                commit,
+                "abbreviated commit is not an exact pin (commit: full SHA)",
+            ),
+        Some(_) => {}
+    }
+    if v.captures
+        .iter()
+        .chain(&v.journeys)
+        .any(|s| !schema::names_evidence(s))
+    {
+        report.error(
+            "verification",
+            entry,
+            platform,
+            &v.by,
+            "verification evidence must not be blank",
+        );
+    }
+    if !v.has_captures() && !v.has_journeys() {
+        report.error(
+            "verification",
+            entry,
+            platform,
+            &v.by,
+            "verification needs at least one capture or journey",
         );
     }
     for (field, commit) in [

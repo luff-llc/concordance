@@ -35,6 +35,41 @@ pub fn valid_commit(s: &str) -> bool {
     (7..=64).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
+/// A full Git object name (SHA-1 or SHA-256): an exact commit, never an abbreviation.
+pub fn exact_commit(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Record text with nothing but whitespace: Unicode `White_Space` plus U+FEFF. The
+/// published pattern `[^\s\u0085\uFEFF]` gives the same set under ECMAScript `\s`.
+pub fn blank_text(s: &str) -> bool {
+    s.chars().all(record_space)
+}
+
+/// Whitespace in a project record: Unicode `White_Space` plus U+FEFF.
+pub fn record_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{FEFF}'
+}
+
+/// `same_identity` for project records, trimming the record whitespace set.
+pub fn same_record_identity(a: &str, b: &str) -> bool {
+    same_identity(a.trim_matches(record_space), b.trim_matches(record_space))
+}
+
+/// Whether two IDs name the same person or agent, ignoring surrounding space and Unicode case
+/// (`ß`, `ẞ` and `SS` match; `ſ` matches `s`). It errs toward "same": `ı` matches `I`.
+pub fn same_identity(a: &str, b: &str) -> bool {
+    let fold = |s: &str| s.trim().to_lowercase().to_uppercase().to_lowercase();
+    fold(a) == fold(b)
+}
+
+/// A capture key or journey that names something: at least one ASCII letter or digit.
+/// Which non-ASCII code points render blank depends on the font (`U+200B`, `U+3164`,
+/// `U+2800`, `U+13441`, ...), so evidence is anchored on ASCII instead of chasing them.
+pub fn names_evidence(s: &str) -> bool {
+    s.bytes().any(|b| b.is_ascii_alphanumeric())
+}
+
 pub fn validate(value: &Value) -> Result<()> {
     validate_document(value, SCHEMA)
 }
@@ -48,6 +83,42 @@ pub fn validate_document(value: &Value, document: &str) -> Result<()> {
     } else {
         fail(errors.join("\n"))
     }
+}
+
+/// An integer JSON number, exactly, so bounds near 2^63 compare without rounding.
+fn exact_int(value: &Value) -> Option<i128> {
+    value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_u64().map(i128::from))
+}
+
+/// Every violation of one `$defs` definition of a bundled document.
+pub fn violations_of(value: &Value, document: &str, definition: &str) -> Result<Vec<String>> {
+    let root: Value = serde_json::from_str(document)?;
+    let rule = root
+        .pointer(&format!("/$defs/{definition}"))
+        .ok_or("missing schema definition")?;
+    let mut errors = Vec::new();
+    check(value, rule, &root, "$", &mut errors)?;
+    Ok(errors)
+}
+
+/// Dot-separated lowercase segments of letters, digits and hyphens, each starting with a letter
+/// or digit: a project record ID, also its file name without `.yaml`.
+pub fn valid_record_id(s: &str) -> bool {
+    s.split('.').all(|part| {
+        part.as_bytes()
+            .first()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    })
+}
+
+fn lowercase_hex(s: &str, lengths: &[usize]) -> bool {
+    lengths.contains(&s.len()) && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Every independent schema violation in a document.
@@ -218,6 +289,15 @@ fn check(
                     crate::tracker::valid_shared_ref(text),
                     "shared feature (<app>:<entry-id>)",
                 ),
+                Some(r"^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)*$") => {
+                    (valid_record_id(text), "record ID")
+                }
+                Some(r"^([0-9a-f]{40}|[0-9a-f]{64})$") => (
+                    lowercase_hex(text, &[40, 64]),
+                    "commit (a full 40- or 64-character lowercase SHA, never an abbreviation)",
+                ),
+                Some(r"^[0-9a-f]{64}$") => (lowercase_hex(text, &[64]), "SHA-256 digest"),
+                Some(r"[^\s\u0085\uFEFF]") => (!blank_text(text), "text: all whitespace"),
                 _ => return fail("unsupported schema pattern"),
             };
             if !valid {
@@ -225,16 +305,14 @@ fn check(
             }
         }
     }
-    if let Some(number) = value.as_f64() {
-        if rule
-            .get("minimum")
-            .and_then(Value::as_f64)
-            .is_some_and(|min| number < min)
-            || rule
-                .get("maximum")
-                .and_then(Value::as_f64)
-                .is_some_and(|max| number > max)
-        {
+    if value.is_number() {
+        let compare = |bound: &Value| match (exact_int(value), exact_int(bound)) {
+            (Some(a), Some(b)) => a.partial_cmp(&b),
+            _ => value.as_f64()?.partial_cmp(&bound.as_f64()?),
+        };
+        let below = rule.get("minimum").and_then(compare) == Some(std::cmp::Ordering::Less);
+        let above = rule.get("maximum").and_then(compare) == Some(std::cmp::Ordering::Greater);
+        if below || above {
             errors.push(format!("{at}: number out of range"));
         }
     }
@@ -251,6 +329,30 @@ mod tests {
         }
         for id in ["A.b", "a.b.c", "a_b.c", "a.", "a/b.c", "a.2b", "a\\b.c"] {
             assert!(!valid_id(id));
+        }
+    }
+    #[test]
+    fn evidence_must_name_something() {
+        assert!(names_evidence("ReaderTests.swift#ReaderTests.testOpen"));
+        assert!(names_evidence("読む/a"));
+        for blank in [
+            "読む",
+            "▶/✓",
+            "-#.",
+            "",
+            " ",
+            "\t",
+            "\u{2003}",
+            "\u{200B}",
+            "\u{2060}\u{FEFF}",
+            "\u{3164}",
+            "\u{FFA0}",
+            "\u{115F}\u{00AD}\u{E0001}",
+            "\u{2800}",
+            "\u{13441}",
+            "\u{13442}",
+        ] {
+            assert!(!names_evidence(blank), "{blank:?}");
         }
     }
     #[test]

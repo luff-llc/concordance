@@ -8,10 +8,13 @@ rust-version = "1.89"
 repository = "https://github.com/luff-llc/concordance"
 
 [dependencies]
+similar = { version = "=2.7.0", default-features = false, features = ["text"] }
 png = "=0.17.16"
 serde = { version = "=1.0.228", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "=1.0.145", default-features = false, features = ["std", "float_roundtrip"] }
 serde_yaml = "=0.9.34"
+# serde_yaml's parser, read directly to type plain scalars by the YAML 1.2 Core schema.
+unsafe-libyaml = "=0.2.11"
 clap = { version = "=4.6.7", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 # User-written version patterns in catalog.toml (`[version.platforms.*] pattern`).
 regex = { version = "=1.13.1", default-features = false, features = ["std", "unicode-perl"] }

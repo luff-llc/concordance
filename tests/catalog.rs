@@ -486,20 +486,28 @@ fn validation_continues_after_unparseable_documents() {
     assert!(report.errors.iter().any(|i| i.reference == "Missing.swift"));
 }
 
-fn configure_external(fixture: &Fixture) {
+fn configure_external(fixture: &Fixture, commit: &str) {
     let config = fs::read_to_string(fixture.0.join("catalog.toml")).expect("config");
-    fs::write(fixture.0.join("catalog.toml"), format!("{config}\n[external_roots.ios]\ndescription = 'Read-only reference checkout'\ngit = 'https://example.com/reference.git'\ncommit = 'HEAD'\n")).expect("config");
+    fs::write(fixture.0.join("catalog.toml"), format!("{config}\n[external_roots.ios]\ndescription = 'Read-only reference checkout'\ngit = 'https://example.com/reference.git'\ncommit = '{commit}'\n")).expect("config");
 }
 
 #[test]
 fn external_roots_are_optional_and_explicit_roots_override_env() {
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     let fixture = Fixture::new();
     let external = Fixture::new();
-    configure_external(&fixture);
+    configure_external(&fixture, SHA);
     let output = success(fixture.cli("validate", &[]));
     assert!(output.contains("unchecked (root not supplied)"));
     assert!(output.contains("https://example.com/reference.git"));
     assert!(output.contains("CONCORDANCE_ROOT_IOS"));
+    assert!(
+        output
+            .lines()
+            .any(|line| line.contains("unchecked (root not supplied)")
+                && line.contains(&format!("commit {SHA}"))),
+        "{output}"
+    );
     assert!(!fixture
         .cli("validate", &["--require-roots"])
         .status
@@ -717,7 +725,7 @@ fn explicit_roots_preserve_symlink_containment() {
 #[test]
 fn drift_marks_missing_pins_and_roots_unchecked() {
     let fixture = Fixture::new();
-    configure_external(&fixture);
+    configure_external(&fixture, "HEAD");
     let output = success(fixture.cli("drift", &[]));
     assert!(output.contains("ios: unchecked (root not supplied)"));
     assert!(output.contains("android: unchecked (baseline commit not supplied)"));
@@ -766,16 +774,41 @@ fn verification_is_derived_from_independent_evidence() {
         Some("verifier is the implementer")
     );
 
-    // A record with no captures or journeys is accepted but unverified.
-    set(json!({"by": "agy", "at": "2026-11-20"}), "sol", "shipped");
+    // A record with no captures or journeys, or no exact commit, is rejected.
+    set(
+        json!({"by": "agy", "at": "2026-11-20", "commit": "0123456789abcdef0123456789abcdef01234567"}),
+        "sol",
+        "shipped",
+    );
+    let output = fixture.cli("validate", &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("verification needs at least one capture or journey"));
+    set(
+        json!({"by": "agy", "at": "2026-11-20", "journeys": ["ReaderTests.swift#ReaderTests.testOpen"]}),
+        "sol",
+        "shipped",
+    );
+    let output = fixture.cli("validate", &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("verification must pin the exact commit")
+    );
+    // Without a verification record the claim is accepted but unverified.
+    fixture.mutate("reader", |v| {
+        v[1]["platforms"]["android"]
+            .as_object_mut()
+            .expect("record")
+            .remove("verification");
+    });
     success(fixture.cli("validate", &[]));
     let report = fixture.load().report().expect("report");
     assert!(report.contains("1 of 1 Android implemented entries (all entries, including any outside the iOS baseline) have no independent verification"));
-    assert!(report.contains("verification has no captures or journeys"));
+    assert!(report.contains("no verification record"));
 
     // An independent journey verifies it; the report counts it separately from implemented.
     set(
-        json!({"by": "agy", "at": "2026-11-20", "commit": "abcdef1", "journeys": ["ReaderTests.swift#ReaderTests.testOpen"]}),
+        json!({"by": "agy", "at": "2026-11-20", "commit": "0123456789abcdef0123456789abcdef01234567", "journeys": ["ReaderTests.swift#ReaderTests.testOpen"]}),
         "sol",
         "shipped",
     );
@@ -800,7 +833,7 @@ fn verification_is_derived_from_independent_evidence() {
             .remove("verify_requires");
         v[1]["data"]["writes"] = json!([]);
         v[1]["platforms"]["android"]["verification"] =
-            json!({"by": "agy", "at": "2026-11-20", "captures": ["shot.png"]});
+            json!({"by": "agy", "at": "2026-11-20", "commit": "0123456789abcdef0123456789abcdef01234567", "captures": ["shot.png"]});
     });
     success(fixture.cli("validate", &[]));
     assert!(fixture
@@ -820,7 +853,7 @@ fn verification_is_derived_from_independent_evidence() {
         String::from_utf8_lossy(&output.stderr).contains("verification requires implemented_by")
     );
     set(
-        json!({"by": "agy", "at": "2026-11-20", "commit": "abcdef1", "journeys": ["ReaderTests.swift#ReaderTests.testOpen"]}),
+        json!({"by": "agy", "at": "2026-11-20", "commit": "0123456789abcdef0123456789abcdef01234567", "journeys": ["ReaderTests.swift#ReaderTests.testOpen"]}),
         "sol",
         "shipped",
     );
@@ -829,7 +862,7 @@ fn verification_is_derived_from_independent_evidence() {
     assert!(catalog
         .brief("reader.native-menu")
         .expect("brief")
-        .contains("verified by agy on 2026-11-20 at abcdef1"));
+        .contains("verified by agy on 2026-11-20 at 0123456789abcdef0123456789abcdef01234567"));
 
     // Evidence and semantics: missing capture files, bad dates and commits, verified missing work.
     set(
@@ -868,7 +901,7 @@ fn detail_items_carry_numbers_status_and_baseline_evidence() {
                     "spec": {"text": "Light impact on open", "haptic": {"kind": "light-impact"}},
                     "baseline": ["Reader.swift#Reader"],
                     "platforms": {"android": {"status": "shipped", "implemented_by": "sol",
-                        "verification": {"by": "agy", "at": "2026-11-20", "journeys": ["ReaderTests.swift#ReaderTests.testOpen"]}}}
+                        "verification": {"by": "agy", "at": "2026-11-20", "commit": "0123456789abcdef0123456789abcdef01234567", "journeys": ["ReaderTests.swift#ReaderTests.testOpen"]}}}
                 }),
             ];
             if !extra.is_null() {
@@ -1141,7 +1174,7 @@ fn set_edits_records_in_place_and_refuses_invalid_results() {
     // Leaving verification on a missing record is refused, and the file is restored.
     fixture.mutate("reader", |v| {
         v[0]["platforms"]["android"]["verification"] =
-            json!({"by": "agy", "at": "2026-11-20", "captures": ["shot.png"]});
+            json!({"by": "agy", "at": "2026-11-20", "commit": "0123456789abcdef0123456789abcdef01234567", "captures": ["shot.png"]});
     });
     fs::write(fixture.0.join("shot.png"), "png").expect("capture");
     let snapshot = fs::read_to_string(&path).expect("area");
@@ -1220,7 +1253,7 @@ fn geometry_lists_motion_tokens_and_detail_journey_requirements() {
             {"property": "corner-radius", "value": 8, "unit": "pt"}]}},
         {"id": "fold", "kind": "motion", "spec": {"text": "Fold open", "motion": {"token": "Motion.fold"}},
          "platforms": {"android": {"status": "implemented", "implemented_by": "sol",
-            "verification": {"by": "agy", "at": "2026-11-20", "captures": ["shot.png"]}}}}
+            "verification": {"by": "agy", "at": "2026-11-20", "commit": "0123456789abcdef0123456789abcdef01234567", "captures": ["shot.png"]}}}}
     ]));
     fs::write(fixture.0.join("shot.png"), "png").expect("capture");
     success(fixture.cli("validate", &[]));

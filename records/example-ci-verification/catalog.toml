@@ -1,0 +1,7 @@
+[platforms]
+example-ci = "example-ci"
+
+[report]
+title = "Example CI verification"
+baseline = "example-ci"
+target = "example-ci"

@@ -1,11 +1,11 @@
-title = "LUFF suite"
+title = "Example app suite"
 
-[apps.taupe]
-catalog = "taupe"
-label = "Taupe"
+[apps.example-reader]
+catalog = "example-reader"
+label = "Example Reader"
 
-[apps.marginalia]
-catalog = "marginalia"
+[apps.example-notes]
+catalog = "example-notes"
 
 [[beats]]
 date = 2026-09-01

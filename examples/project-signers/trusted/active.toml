@@ -1,0 +1,8 @@
+[[signers]]
+principal = "sample-signer"
+public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGi1pbAdO1Hhd9OAIPSzLb8uAP92ahgupXUTCDlhIqla test-key"
+delegated_by = "sample-delegator"
+project = "sample-project"
+repo = "sample/pilot"
+actions = ["claim"]
+revoked = false

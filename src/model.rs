@@ -165,6 +165,20 @@ pub struct Verification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
 }
+impl Verification {
+    /// At least one capture key that names something.
+    pub fn has_captures(&self) -> bool {
+        self.captures
+            .iter()
+            .any(|c| crate::schema::names_evidence(c))
+    }
+    /// At least one journey that names something.
+    pub fn has_journeys(&self) -> bool {
+        self.journeys
+            .iter()
+            .any(|j| crate::schema::names_evidence(j))
+    }
+}
 
 /// A capture key names a declared `screen.state`; anything path-like is a file.
 pub fn is_capture_key(capture: &str) -> bool {
@@ -172,8 +186,9 @@ pub fn is_capture_key(capture: &str) -> bool {
 }
 
 impl Platform {
-    /// Why this record does not count as verified, or `None` when it does.
-    /// Capture availability is checked separately when capture coverage is known.
+    /// Why this record does not count as verified, or `None` when it does: verified needs an
+    /// implemented status, `implemented_by`, a verifier other than it, a full commit SHA and
+    /// at least one capture or journey. Capture availability is checked separately when capture coverage is known.
     pub fn unverified_reason(&self) -> Option<&'static str> {
         if self.status != Status::Implemented {
             return Some("not implemented");
@@ -181,13 +196,25 @@ impl Platform {
         let Some(v) = &self.verification else {
             return Some("no verification record");
         };
-        if v.captures.is_empty() && v.journeys.is_empty() {
-            return Some("verification has no captures or journeys");
+        if v.by.trim().is_empty() {
+            return Some("verifier not named");
         }
-        match self.implemented_by.as_deref() {
+        match self
+            .implemented_by
+            .as_deref()
+            .filter(|by| !by.trim().is_empty())
+        {
             None => return Some("implemented_by not recorded"),
-            Some(by) if by == v.by => return Some("verifier is the implementer"),
+            Some(by) if crate::schema::same_identity(by, &v.by) => {
+                return Some("verifier is the implementer")
+            }
             Some(_) => {}
+        }
+        if !v.commit.as_deref().is_some_and(crate::schema::exact_commit) {
+            return Some("verification does not pin an exact commit");
+        }
+        if !v.has_captures() && !v.has_journeys() {
+            return Some("verification has no captures or journeys");
         }
         None
     }
@@ -265,8 +292,8 @@ impl Entry {
         self.verification_requirements()
             .into_iter()
             .filter_map(|r| match r {
-                VerifyEvidence::Capture if v.captures.is_empty() => Some("capture"),
-                VerifyEvidence::Journey if v.journeys.is_empty() => Some("journey"),
+                VerifyEvidence::Capture if !v.has_captures() => Some("capture"),
+                VerifyEvidence::Journey if !v.has_journeys() => Some("journey"),
                 _ => None,
             })
             .collect()
@@ -344,8 +371,8 @@ impl Detail {
             .verification_requirements()
             .into_iter()
             .filter_map(|r| match r {
-                VerifyEvidence::Capture if v.captures.is_empty() => Some("capture"),
-                VerifyEvidence::Journey if v.journeys.is_empty() => Some("journey"),
+                VerifyEvidence::Capture if !v.has_captures() => Some("capture"),
+                VerifyEvidence::Journey if !v.has_journeys() => Some("journey"),
                 _ => None,
             })
             .collect();
@@ -898,4 +925,23 @@ impl ExternalRoot {
 #[serde(deny_unknown_fields)]
 pub struct Baseline {
     pub commit: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn detail_requires_a_named_journey() -> Result<(), serde_yaml::Error> {
+        let record: Platform = serde_yaml::from_str(
+            "status: implemented\nimplemented_by: sol\nverification:\n  by: agy\n  at: 2026-11-20\n  commit: 0123456789abcdef0123456789abcdef01234567\n  captures: [reader.ready]\n  journeys: [\" \"]\n",
+        )?;
+        let detail: Detail =
+            serde_yaml::from_str("id: page-turn\nkind: motion\nspec:\n  text: Pages slide.\n")?;
+        assert!(record.unverified_reason().is_none());
+        assert_eq!(
+            detail.unverified_reason(&record).as_deref(),
+            Some("verification lacks a required journey (verify_requires)")
+        );
+        Ok(())
+    }
 }

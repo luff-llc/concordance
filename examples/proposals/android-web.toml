@@ -1,0 +1,11 @@
+version = 1
+
+[[edit]]
+target = "document.open"
+platform = "android"
+set = { status = "missing", gap = "Add a native document viewer." }
+
+[[edit]]
+target = "document.open"
+platform = "web"
+set = { notes = "The disclosure control supports keyboard activation." }

@@ -1013,9 +1013,13 @@ fn single_platform_catalogs_target_that_platform() {
     let value: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(cli.join("track.json")).expect("read"))
             .expect("json");
-    let text = value.to_string();
-    assert!(text.contains("\"ready\":true"), "{text}");
-    assert!(!text.contains("\"ready\":false"), "{text}");
+    // Implemented on its one platform but not independently verified: not ready.
+    let carried = &value["releases"][0]["carries"][0];
+    assert_eq!(carried["ready"], false, "{value}");
+    assert_eq!(
+        carried["unverified"]["cli"], "unverified (no verification record)",
+        "{value}"
+    );
 }
 
 #[cfg(unix)]
