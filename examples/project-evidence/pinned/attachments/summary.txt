@@ -1,0 +1,1 @@
+Example output: 3 samples checked.

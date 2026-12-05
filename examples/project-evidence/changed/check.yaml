@@ -1,0 +1,29 @@
+record: check
+version: 1
+id: sample.output-check
+claim: sample.output
+repository: https://example.org/sample
+commit: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+at: 2026-01-02
+attribution:
+  principal: example-reviewer
+  author: {kind: human, id: example-reviewer}
+  source: {system: example-forge, account: unknown}
+environment: {os: example-os}
+units:
+  - unit: sample-output
+    outcome: passed
+    steps:
+      - method: inspection
+        outcome: passed
+        evidence:
+          - kind: file
+            ref: attachments/summary.txt:L1
+            sha256: 593db7009b05639b364a933a836d3f5f174314af4a1aaf7b85ea159652a0b4b5
+    evidence:
+      - kind: url
+        ref: https://example.org/sample/result
+      - kind: url
+        ref: ni:///sha-256;yF7GaznXeO7KGmx55Sd_qL4IRlcc00GjvmNY-iNEL0Y
+        sha256: c85ec66b39d778eeca1a6c79e5277fa8be0846571cd341a3be6358fa23442f46
+        note: Only the digest of this sample is public.
