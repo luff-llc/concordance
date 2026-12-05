@@ -34,6 +34,19 @@ impl RecordCheckout {
     /// checkout itself must not be a link, and nothing inside it is followed.
     pub fn open(path: &Path) -> Result<Self> {
         let path = std::path::absolute(path)?;
+        // Every folder named before a later component must be a folder. Some systems'
+        // realpath quietly resolves `file/..` to the file's parent; the walk did not.
+        let mut prefix = std::path::PathBuf::new();
+        let mut components = path.components().peekable();
+        while let Some(part) = components.next() {
+            prefix.push(part);
+            if matches!(part, Component::Normal(_))
+                && components.peek().is_some()
+                && !std::fs::metadata(&prefix)?.is_dir()
+            {
+                return Err(format!("{} is not a folder", prefix.display()).into());
+            }
+        }
         // A path ending in `..` or naming the root has no final name to check for a link;
         // resolve it whole and open the result.
         let (parent, last) = match path.components().next_back() {
@@ -265,6 +278,9 @@ mod tests {
         // `..` and the root resolve as before.
         assert!(RecordCheckout::open(&fixture.join("attachments/..")).is_ok());
         assert!(RecordCheckout::open(Path::new("/")).is_ok());
+        // A path through a file, or a link to one, and back up is not a checkout.
+        assert!(RecordCheckout::open(&fixture.join("check.yaml/..")).is_err());
+        assert!(RecordCheckout::open(&path.join("check.yaml/..")).is_err());
         assert!(checkout.load_record("linked/check.yaml").is_err());
         assert!(checkout.load_record("check.yaml").is_err());
         let fifo = path.join("pipe");
