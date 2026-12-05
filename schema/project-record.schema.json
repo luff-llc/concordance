@@ -1,0 +1,465 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:concordance:project-record:1",
+  "title": "Concordance project record",
+  "description": "One claim (claims/<id>.yaml) or one check (checks/<id>.yaml). Both name a repository and a full commit SHA. Rules a schema cannot express (outcome consistency, exit codes, attribution by author kind, claim references) are in docs/project-record.md and enforced by concordance::project_record. Records are written in a YAML subset that every YAML schema types alike: no anchors, aliases or tags, and every integer in plain decimal (0, 42, -1; never 01, +1, 0x1F, 0o17 or 0b1); quote text that looks like a number.",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/claim"
+    },
+    {
+      "$ref": "#/$defs/check"
+    }
+  ],
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "[^\\s\\u0085\\uFEFF]"
+    },
+    "texts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/text"
+      }
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "record_id": {
+      "type": "string",
+      "description": "Immutable ID; the record's file is <id>.yaml.",
+      "pattern": "^[a-z0-9][a-z0-9-]*(\\.[a-z0-9][a-z0-9-]*)*$"
+    },
+    "commit": {
+      "type": "string",
+      "description": "Exact Git commit: a full SHA-1 (40) or SHA-256 (64) object name in lowercase hex.",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1
+    },
+    "attribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Who the work is for, who did it, with what, who handed it over and where the record came from. harness and model are required for agent and automation authors; \"unknown\" is an explicit, permitted value.",
+      "required": [
+        "principal",
+        "author",
+        "source"
+      ],
+      "properties": {
+        "principal": {
+          "$ref": "#/$defs/text",
+          "description": "The person or organization the work is done for and accountable to."
+        },
+        "author": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "human",
+                "agent",
+                "automation"
+              ]
+            },
+            "id": {
+              "$ref": "#/$defs/text",
+              "description": "Identity compared for independence, as implemented_by and verification.by are in catalogs."
+            }
+          }
+        },
+        "harness": {
+          "$ref": "#/$defs/text",
+          "description": "The agent harness or tool that ran the author, or \"unknown\"."
+        },
+        "model": {
+          "$ref": "#/$defs/text",
+          "description": "The model behind the author, or \"unknown\"."
+        },
+        "delegator": {
+          "$ref": "#/$defs/text",
+          "description": "Who handed the work to the author, when someone other than the principal did."
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "system",
+            "account"
+          ],
+          "properties": {
+            "system": {
+              "$ref": "#/$defs/text",
+              "description": "Where the record was produced or published (a forge, a CI service, a local run)."
+            },
+            "account": {
+              "$ref": "#/$defs/text",
+              "description": "The account it was produced or published under, or \"unknown\"."
+            }
+          }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "os"
+      ],
+      "properties": {
+        "os": {
+          "$ref": "#/$defs/text"
+        },
+        "arch": {
+          "$ref": "#/$defs/text"
+        },
+        "runner": {
+          "$ref": "#/$defs/text",
+          "description": "What executed the steps: a local machine, a CI service, a container."
+        },
+        "clean_worktree": {
+          "type": "boolean"
+        },
+        "tools": {
+          "type": "object",
+          "description": "Tool name -> version.",
+          "additionalProperties": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "notes": {
+          "$ref": "#/$defs/text"
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A reference to a detached receipt that already exists; records never embed one.",
+      "required": [
+        "kind",
+        "ref"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "url",
+            "file",
+            "catalog-verification",
+            "tracker-fact",
+            "ui-review"
+          ]
+        },
+        "ref": {
+          "$ref": "#/$defs/text",
+          "description": "url: the URL. file and ui-review: a path, optionally anchored. catalog-verification: the catalog directory. tracker-fact: the tracker directory."
+        },
+        "entry": {
+          "type": "string",
+          "description": "catalog-verification: the entry's stable ID.",
+          "pattern": "^[a-z][a-z0-9-]*\\.[a-z][a-z0-9-]*$"
+        },
+        "platform": {
+          "$ref": "#/$defs/text",
+          "description": "catalog-verification: the platform record holding the verification."
+        },
+        "event": {
+          "$ref": "#/$defs/text",
+          "description": "tracker-fact: the event ID in tracker/log.jsonl."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Digest of the referenced bytes, when they are fixed.",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "note": {
+          "$ref": "#/$defs/text"
+        }
+      }
+    },
+    "evidences": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/evidence"
+      }
+    },
+    "unit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "statement"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/slug"
+        },
+        "statement": {
+          "$ref": "#/$defs/text"
+        },
+        "requires": {
+          "type": "array",
+          "description": "Evidence a passing check must include, as verify_requires in catalogs.",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "capture",
+              "journey"
+            ]
+          }
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "outcome"
+      ],
+      "properties": {
+        "method": {
+          "enum": [
+            "command",
+            "journey",
+            "capture",
+            "inspection"
+          ]
+        },
+        "argv": {
+          "type": "array",
+          "description": "The exact argument vector run, program first.",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "journey": {
+          "$ref": "#/$defs/text",
+          "description": "journey: the test reference, in the form of catalog test references (path#Suite.method)."
+        },
+        "capture": {
+          "$ref": "#/$defs/text",
+          "description": "capture: a capture key (screen.state) or a capture file path."
+        },
+        "exit_code": {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807,
+          "description": "Observed exit code; present exactly when argv ran."
+        },
+        "expected_exit_code": {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807,
+          "description": "The exit code that means passed; default 0."
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "failed",
+            "not-run"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/text",
+          "description": "Why the step did not run; required for not-run."
+        },
+        "environment": {
+          "$ref": "#/$defs/environment"
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidences"
+        },
+        "notes": {
+          "$ref": "#/$defs/text"
+        }
+      }
+    },
+    "unit_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unit",
+        "outcome"
+      ],
+      "properties": {
+        "unit": {
+          "$ref": "#/$defs/slug",
+          "description": "The claim's unit ID."
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "failed",
+            "partial",
+            "not-run"
+          ],
+          "description": "Must equal the outcome derived from steps."
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          }
+        },
+        "environment": {
+          "$ref": "#/$defs/environment",
+          "description": "Overrides the check's environment for this unit."
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidences"
+        },
+        "reason": {
+          "$ref": "#/$defs/text",
+          "description": "Why the unit did not run; required for a not-run unit without steps and only allowed on not-run units."
+        },
+        "notes": {
+          "$ref": "#/$defs/text"
+        }
+      }
+    },
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record",
+        "version",
+        "id",
+        "repository",
+        "commit",
+        "at",
+        "statement",
+        "attribution",
+        "units"
+      ],
+      "properties": {
+        "record": {
+          "enum": [
+            "claim"
+          ]
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "id": {
+          "$ref": "#/$defs/record_id"
+        },
+        "supersedes": {
+          "$ref": "#/$defs/record_id",
+          "description": "An earlier claim this one corrects; records are never edited."
+        },
+        "repository": {
+          "$ref": "#/$defs/text"
+        },
+        "commit": {
+          "$ref": "#/$defs/commit"
+        },
+        "at": {
+          "$ref": "#/$defs/date"
+        },
+        "statement": {
+          "$ref": "#/$defs/text"
+        },
+        "attribution": {
+          "$ref": "#/$defs/attribution"
+        },
+        "units": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/unit"
+          }
+        },
+        "sources": {
+          "$ref": "#/$defs/evidences",
+          "description": "Where the claim was made."
+        },
+        "notes": {
+          "$ref": "#/$defs/text"
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record",
+        "version",
+        "id",
+        "claim",
+        "repository",
+        "commit",
+        "at",
+        "attribution",
+        "environment",
+        "units"
+      ],
+      "properties": {
+        "record": {
+          "enum": [
+            "check"
+          ]
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "id": {
+          "$ref": "#/$defs/record_id"
+        },
+        "supersedes": {
+          "$ref": "#/$defs/record_id",
+          "description": "An earlier check this one corrects; records are never edited."
+        },
+        "claim": {
+          "$ref": "#/$defs/record_id"
+        },
+        "basis": {
+          "enum": [
+            "observed",
+            "reported"
+          ],
+          "description": "observed (default): the checker did the work. reported: results imported from another system's report; such a check never verifies its claim."
+        },
+        "repository": {
+          "$ref": "#/$defs/text"
+        },
+        "commit": {
+          "$ref": "#/$defs/commit"
+        },
+        "at": {
+          "$ref": "#/$defs/date"
+        },
+        "attribution": {
+          "$ref": "#/$defs/attribution"
+        },
+        "environment": {
+          "$ref": "#/$defs/environment"
+        },
+        "units": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/unit_result"
+          }
+        },
+        "notes": {
+          "$ref": "#/$defs/text"
+        }
+      }
+    }
+  }
+}
