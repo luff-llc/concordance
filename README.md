@@ -61,6 +61,8 @@ In a repository holding several apps, `init` lists them and suggests `--scope` r
 example `concordance init --app taupe --scope apps/suite/Taupe --scope android/taupe-app`).
 See [Adopting](docs/adopt.md).
 
+Use `concordance rollout` to compare several catalogs and targets, including independent verification, packaging, deployment and cross-app prerequisites. [Run the bundled rollout example](docs/rollout.md). Use `concordance propose` to preview and validate Android and web edits together. [Batch proposal example](docs/proposals.md).
+
 Validation collects schema, identity, dependency, retirement, and evidence problems in
 one sorted report. External checkouts can be supplied with repeatable
 `--root platform=path` options or `CONCORDANCE_ROOT_<PLATFORM>` environment variables.

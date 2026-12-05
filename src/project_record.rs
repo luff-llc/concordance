@@ -7,9 +7,10 @@ use crate::schema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const SCHEMA: &str = include_str!("../schema/project-record.schema.json");
 
@@ -134,6 +135,22 @@ pub struct Claim {
     pub sources: Vec<Evidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Basis {
+    /// The checker did the work it records.
+    #[default]
+    Observed,
+    /// The results are imported from another system's report; a reported result is not
+    /// an observation, so such a check never verifies a claim.
+    Reported,
+}
+impl Basis {
+    fn is_observed(&self) -> bool {
+        *self == Basis::Observed
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +279,8 @@ pub struct Check {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supersedes: Option<String>,
     pub claim: String,
+    #[serde(default, skip_serializing_if = "Basis::is_observed")]
+    pub basis: Basis,
     pub repository: String,
     pub commit: String,
     pub at: String,
@@ -295,12 +314,14 @@ impl Record {
 
 /// Parse and validate one record: the bundled schema, then the rules it cannot express.
 pub fn parse(text: &str) -> Result<Record, Problems> {
+    let text = &record_scalars(text).map_err(|e| vec![e])?;
     let yaml: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| vec![format!("YAML: {e}")])?;
     if let Some(key) = non_string_key(&yaml) {
         return Err(vec![format!("YAML: mapping key {key:?} is not a string")]);
     }
-    let value = serde_json::to_value(yaml).map_err(|e| vec![format!("YAML: {e}")])?;
+    let mut value = serde_json::to_value(yaml).map_err(|e| vec![format!("YAML: {e}")])?;
+    integral_numbers(text, &mut value);
     let kind = match value.get("record").and_then(Value::as_str) {
         Some(kind @ ("claim" | "check")) => kind,
         _ => return Err(vec!["$.record: must be \"claim\" or \"check\"".into()]),
@@ -325,6 +346,360 @@ pub fn parse(text: &str) -> Result<Record, Problems> {
     } else {
         Err(problems)
     }
+}
+
+/// The integer fields as written, read only to find the exact value of a decimal one.
+#[derive(Deserialize)]
+struct NumberText {
+    version: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CheckNumberText {
+    units: Vec<UnitNumberText>,
+}
+
+#[derive(Deserialize)]
+struct UnitNumberText {
+    #[serde(default)]
+    steps: Vec<StepNumberText>,
+}
+
+#[derive(Deserialize)]
+struct StepNumberText {
+    exit_code: Option<String>,
+    expected_exit_code: Option<String>,
+}
+
+/// Writes each integer field given in decimal notation as an integer when its written value
+/// is exactly one, as JSON Schema's `integer` counts `1.0`. The value comes from the text,
+/// never from a rounded float, so `1.00000000000000001` stays a non-integer.
+fn integral_numbers(text: &str, value: &mut Value) {
+    fn replace(field: Option<&mut Value>, written: Option<&String>) {
+        if let (Some(field), Some(written)) = (field, written) {
+            if field.as_f64().is_some() && !field.is_i64() && !field.is_u64() {
+                if let Some(integer) = exact_integer(written) {
+                    *field = integer;
+                }
+            }
+        }
+    }
+    if let Ok(numbers) = serde_yaml::from_str::<NumberText>(text) {
+        replace(value.get_mut("version"), numbers.version.as_ref());
+    }
+    if value.get("record").and_then(Value::as_str) != Some("check") {
+        return;
+    }
+    let Ok(numbers) = serde_yaml::from_str::<CheckNumberText>(text) else {
+        return;
+    };
+    let Some(units) = value.get_mut("units").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for (unit, written) in units.iter_mut().zip(&numbers.units) {
+        let Some(steps) = unit.get_mut("steps").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for (step, written) in steps.iter_mut().zip(&written.steps) {
+            replace(step.get_mut("exit_code"), written.exit_code.as_ref());
+            replace(
+                step.get_mut("expected_exit_code"),
+                written.expected_exit_code.as_ref(),
+            );
+        }
+    }
+}
+
+/// The integer a decimal numeral such as `-3.0` or `1.2e1` writes exactly, if it is one that
+/// fits in 64 bits.
+fn exact_integer(written: &str) -> Option<Value> {
+    let (negative, unsigned) = match written.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, written.strip_prefix('+').unwrap_or(written)),
+    };
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let exponent_digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+    if exponent_digits.is_empty() || !exponent_digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if (whole.is_empty() && fraction.is_empty())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{whole}{fraction}");
+    let leading = digits.len() - digits.trim_start_matches('0').len();
+    let digits = digits.trim_start_matches('0').trim_end_matches('0');
+    if digits.is_empty() {
+        return Some(Value::from(0u64));
+    }
+    let exponent = exponent.parse::<i64>().ok()?;
+    // digits × 10^scale, where scale counts the zeros after the digits.
+    let point =
+        (i64::try_from(whole.len()).ok()? - i64::try_from(leading).ok()?).checked_add(exponent)?;
+    let scale = point.checked_sub(i64::try_from(digits.len()).ok()?)?;
+    if !(0..=20).contains(&scale) {
+        return None;
+    }
+    let magnitude = format!("{digits}{}", "0".repeat(usize::try_from(scale).ok()?))
+        .parse::<u64>()
+        .ok()?;
+    if !negative {
+        return Some(Value::from(magnitude));
+    }
+    match i64::try_from(magnitude) {
+        Ok(n) => Some(Value::from(-n)),
+        Err(_) if magnitude == 1 << 63 => Some(Value::from(i64::MIN)),
+        Err(_) => None,
+    }
+}
+
+/// `text` checked against the YAML subset records use, so that no value's type depends on
+/// which YAML schema a reader applies: no anchors, aliases or tags, and every integer written
+/// in plain decimal (`0`, `42`, `-1`; not `01`, `+1`, `0x1F`, `0o17` or `0b1`). A decimal
+/// too large for serde_yaml is respelled as a number it still reads as one. Text libyaml
+/// cannot parse is left for serde_yaml to report.
+fn record_scalars(text: &str) -> Result<std::borrow::Cow<'_, str>, String> {
+    let Some(events) = yaml_events(text) else {
+        return Ok(text.into());
+    };
+    let line = |at: usize| text[..at.min(text.len())].matches('\n').count() + 1;
+    if let Some((at, what)) = events.decorated {
+        return Err(format!(
+            "YAML: line {}: records do not use {what}; write the value itself",
+            line(at)
+        ));
+    }
+    let mut out = String::new();
+    let mut copied = 0;
+    for scalar in events.scalars {
+        let Ok(value) = std::str::from_utf8(&scalar.value) else {
+            continue;
+        };
+        if !scalar.plain {
+            continue;
+        }
+        let respelled = if core_int(value).is_some() || serde_only_int(value) {
+            if !plain_decimal(value) {
+                return Err(format!(
+                    "YAML: line {}: write the integer {value:?} in plain decimal, or quote it \
+                     if it is text",
+                    line(scalar.start)
+                ));
+            }
+            core_int(value)
+        } else {
+            infinite_float(value)
+        };
+        let Some(respelled) = respelled.filter(|r| r != value) else {
+            continue;
+        };
+        if text.get(scalar.start..scalar.end) != Some(value) {
+            return Err(format!(
+                "YAML: line {}: write the number {value:?} on one line",
+                line(scalar.start)
+            ));
+        }
+        out.push_str(&text[copied..scalar.start]);
+        out.push_str(&respelled);
+        copied = scalar.end;
+    }
+    if copied == 0 {
+        return Ok(text.into());
+    }
+    out.push_str(&text[copied..]);
+    Ok(out.into())
+}
+
+/// `-?(0|[1-9][0-9]*)`.
+fn plain_decimal(value: &str) -> bool {
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'))
+}
+
+struct ScalarEvent {
+    start: usize,
+    end: usize,
+    value: Vec<u8>,
+    plain: bool,
+}
+
+struct YamlEvents {
+    scalars: Vec<ScalarEvent>,
+    /// Where the first anchor, alias or tag starts, and which it is.
+    decorated: Option<(usize, &'static str)>,
+}
+
+/// Every scalar in `text` with its byte span, and the first anchor, alias or tag, as libyaml
+/// (serde_yaml's parser) reads them.
+fn yaml_events(text: &str) -> Option<YamlEvents> {
+    use std::mem::MaybeUninit;
+    use unsafe_libyaml as unsafe_yaml;
+    struct Parser(Box<MaybeUninit<unsafe_yaml::yaml_parser_t>>);
+    impl Drop for Parser {
+        fn drop(&mut self) {
+            // SAFETY: only built after `yaml_parser_initialize` succeeded.
+            unsafe { unsafe_yaml::yaml_parser_delete(self.0.as_mut_ptr()) }
+        }
+    }
+    // SAFETY: the parser is initialized before use and freed once by `Parser`; it reads
+    // `text`, which outlives it; each event is read before `yaml_event_delete` frees it.
+    unsafe {
+        let mut raw = Box::new(MaybeUninit::<unsafe_yaml::yaml_parser_t>::uninit());
+        if unsafe_yaml::yaml_parser_initialize(raw.as_mut_ptr()).fail {
+            return None;
+        }
+        let mut parser = Parser(raw);
+        let p = parser.0.as_mut_ptr();
+        unsafe_yaml::yaml_parser_set_encoding(p, unsafe_yaml::YAML_UTF8_ENCODING);
+        unsafe_yaml::yaml_parser_set_input_string(p, text.as_ptr(), text.len() as u64);
+        let mut events = YamlEvents {
+            scalars: Vec::new(),
+            decorated: None,
+        };
+        loop {
+            let mut event = MaybeUninit::<unsafe_yaml::yaml_event_t>::uninit();
+            let e = event.as_mut_ptr();
+            if unsafe_yaml::yaml_parser_parse(p, e).fail {
+                return None;
+            }
+            let kind = (*e).type_;
+            let start = usize::try_from((*e).start_mark.index).unwrap_or(usize::MAX);
+            let (anchor, tag) = match kind {
+                unsafe_yaml::YAML_SCALAR_EVENT => {
+                    let s = (*e).data.scalar;
+                    events.scalars.push(ScalarEvent {
+                        start,
+                        end: usize::try_from((*e).end_mark.index).unwrap_or(usize::MAX),
+                        value: std::slice::from_raw_parts(s.value, s.length as usize).to_vec(),
+                        plain: s.style == unsafe_yaml::YAML_PLAIN_SCALAR_STYLE,
+                    });
+                    (s.anchor, s.tag)
+                }
+                unsafe_yaml::YAML_SEQUENCE_START_EVENT => {
+                    let s = (*e).data.sequence_start;
+                    (s.anchor, s.tag)
+                }
+                unsafe_yaml::YAML_MAPPING_START_EVENT => {
+                    let m = (*e).data.mapping_start;
+                    (m.anchor, m.tag)
+                }
+                _ => (std::ptr::null_mut(), std::ptr::null_mut()),
+            };
+            let what = if kind == unsafe_yaml::YAML_ALIAS_EVENT {
+                Some("aliases")
+            } else if !anchor.is_null() {
+                Some("anchors")
+            } else if !tag.is_null() {
+                Some("tags")
+            } else {
+                None
+            };
+            if let (None, Some(what)) = (events.decorated, what) {
+                events.decorated = Some((start, what));
+            }
+            unsafe_yaml::yaml_event_delete(e);
+            if kind == unsafe_yaml::YAML_STREAM_END_EVENT {
+                break;
+            }
+        }
+        drop(parser);
+        Some(events)
+    }
+}
+
+/// The decimal spelling of a Core integer (`[-+]?[0-9]+`, `0o[0-7]+` or `0x[0-9a-fA-F]+`).
+fn core_int(value: &str) -> Option<String> {
+    let (radix, negative, digits) = if let Some(hex) = value.strip_prefix("0x") {
+        (16, false, hex)
+    } else if let Some(octal) = value.strip_prefix("0o") {
+        (8, false, octal)
+    } else {
+        match value.strip_prefix('-') {
+            Some(rest) => (10, true, rest),
+            None => (10, false, value.strip_prefix('+').unwrap_or(value)),
+        }
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    let magnitude = if digits.len() > 64 {
+        // Far outside every integer field's range; the exact value cannot change a verdict.
+        format!("1{}", "0".repeat(80))
+    } else if radix == 10 {
+        digits.to_string()
+    } else {
+        // Base 10^9 limbs, least significant first.
+        let mut limbs: Vec<u64> = vec![0];
+        for c in digits.chars() {
+            let mut carry = u64::from(c.to_digit(radix).unwrap_or(0));
+            for limb in &mut limbs {
+                let x = *limb * u64::from(radix) + carry;
+                *limb = x % 1_000_000_000;
+                carry = x / 1_000_000_000;
+            }
+            if carry > 0 {
+                limbs.push(carry);
+            }
+        }
+        let mut text = limbs.last().copied().unwrap_or(0).to_string();
+        for limb in limbs.iter().rev().skip(1) {
+            text.push_str(&format!("{limb:09}"));
+        }
+        text.trim_start_matches('0').to_string()
+    };
+    Some(match (negative, magnitude.is_empty()) {
+        (_, true) => "0".to_string(),
+        (true, false) => format!("-{magnitude}"),
+        (false, false) => magnitude,
+    })
+}
+
+/// Plain text serde_yaml reads as an integer but Core reads as a string: binary, or hex and
+/// octal with a sign.
+fn serde_only_int(value: &str) -> bool {
+    let unsigned = value.strip_prefix(['-', '+']);
+    let rest = unsigned.unwrap_or(value);
+    let (radix, digits) = match rest.get(..2) {
+        Some("0b") => (2, &rest[2..]),
+        Some("0x") if unsigned.is_some() => (16, &rest[2..]),
+        Some("0o") if unsigned.is_some() => (8, &rest[2..]),
+        _ => return false,
+    };
+    !digits.is_empty() && digits.chars().all(|c| c.is_digit(radix))
+}
+
+/// `.inf` or `-.inf` for a Core float spelling too large for an f64, which serde_yaml
+/// would otherwise read as a string.
+fn infinite_float(value: &str) -> Option<String> {
+    let unsigned = value.strip_prefix(['-', '+']).unwrap_or(value);
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let exponent = exponent.strip_prefix(['-', '+']).unwrap_or(exponent);
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let core = (!whole.is_empty() || !fraction.is_empty())
+        && digits(whole)
+        && digits(fraction)
+        && !exponent.is_empty()
+        && digits(exponent);
+    if !core || unsigned.parse::<f64>().is_ok_and(f64::is_finite) {
+        return None;
+    }
+    Some(
+        if value.starts_with('-') {
+            "-.inf"
+        } else {
+            ".inf"
+        }
+        .to_string(),
+    )
 }
 
 fn schema_check<T: Serialize>(record: &T, kind: &str, problems: &mut Problems) {
@@ -355,25 +730,66 @@ fn non_string_key(value: &serde_yaml::Value) -> Option<serde_yaml::Value> {
 /// Read one record file. Inside a `claims/` or `checks/` directory the file must be
 /// `<id>.yaml` and hold that kind of record.
 pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
-    let path = path.as_ref();
+    load_entry(path.as_ref(), false)
+}
+
+/// `load`, where `listed` says a record set found the path: its file name is spelled as
+/// its directory lists it, and its `claims` or `checks` names the kind.
+fn load_entry(path: &Path, listed: bool) -> Result<Record, Problems> {
     let bytes = fs::read(path).map_err(|e| vec![e.to_string()])?;
     let text = String::from_utf8(bytes).map_err(|_| vec!["not UTF-8".to_string()])?;
     let record = parse(text.strip_prefix('\u{feff}').unwrap_or(&text))?;
-    let full = fs::canonicalize(path).map_err(|e| vec![e.to_string()])?;
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let listed = fs::canonicalize(parent)
-        .map_err(|e| vec![e.to_string()])?
-        .join(path.file_name().unwrap_or_default());
-    // Only a link has a listed name of its own; otherwise the canonical name is the file's
-    // real spelling, even where the filesystem ignores case.
-    let linked = fs::symlink_metadata(&listed).is_ok_and(|m| m.file_type().is_symlink());
-    // The path as given keeps a linked `claims` or `checks` directory's kind.
+    // Names are checked as the directory lists them, not as the caller spelled them where
+    // the filesystem ignores case. A name whose stored spelling cannot be read is kept as
+    // given and noted, so the record is rejected if that spelling would matter: a
+    // directory's when it could be `claims` or `checks`, a file's when it is in a layout.
+    let mut unknown: Vec<PathBuf> = Vec::new();
+    let mut unknown_files: Vec<PathBuf> = Vec::new();
+    let directory = known_dir(
+        &fs::canonicalize(parent).map_err(|e| vec![e.to_string()])?,
+        &mut unknown,
+    );
+    let given = path.file_name().unwrap_or_default();
+    let name = if listed {
+        given.to_owned()
+    } else {
+        entry_name(&directory, given).unwrap_or_else(|| {
+            unknown_files.push(directory.join(given));
+            given.to_owned()
+        })
+    };
+    let entry = directory.join(&name);
+    let linked = fs::symlink_metadata(&entry).is_ok_and(|m| m.file_type().is_symlink());
+    let full = if linked {
+        let target = fs::canonicalize(path).map_err(|e| vec![e.to_string()])?;
+        match (target.parent(), target.file_name()) {
+            (Some(up), Some(file)) => {
+                let up = known_dir(up, &mut unknown);
+                let file = entry_name(&up, file).unwrap_or_else(|| {
+                    unknown_files.push(up.join(file));
+                    file.to_owned()
+                });
+                up.join(file)
+            }
+            _ => target,
+        }
+    } else {
+        entry.clone()
+    };
+    // The path as given keeps a linked `claims` or `checks` directory's kind, and a record
+    // set's own `claims` or `checks` keeps its kind however the directory is listed.
+    let given_path = match path.parent() {
+        _ if listed => path.to_owned(),
+        Some(p) if !p.as_os_str().is_empty() => known_dir(p, &mut unknown).join(&name),
+        _ => PathBuf::from(&name),
+    };
     let locations: Vec<&Path> = [
-        Some(path),
-        linked.then_some(listed.as_path()),
+        Some(given_path.as_path()),
+        linked.then_some(entry.as_path()),
         Some(full.as_path()),
     ]
     .into_iter()
@@ -381,6 +797,20 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
     .collect();
     // Once either name sits in a records directory, every name must be `<id>.yaml`.
     let in_layout = locations.iter().any(|l| reserved_kind(l).is_some());
+    let unknown: Vec<String> = unknown
+        .iter()
+        .filter(|dir| reserved_name(dir))
+        .chain(unknown_files.iter().filter(|_| in_layout))
+        .map(|at| {
+            format!(
+                "cannot list the directory holding {} to check its stored name",
+                at.display()
+            )
+        })
+        .collect();
+    if !unknown.is_empty() {
+        return Err(unknown);
+    }
     let mut problems = Vec::new();
     for location in locations {
         for problem in layout_problems(&record, location, in_layout) {
@@ -395,7 +825,99 @@ pub fn load(path: impl AsRef<Path>) -> Result<Record, Problems> {
     Ok(record)
 }
 
-/// The record kind a `claims/` or `checks/` parent directory holds.
+/// The name `directory` lists for the entry spelled `given`, or `None` when the directory
+/// cannot be listed or lists no single name for it.
+fn entry_name(directory: &Path, given: &OsStr) -> Option<OsString> {
+    let Ok(target) = fs::symlink_metadata(directory.join(given)) else {
+        return Some(given.to_owned());
+    };
+    let names: Vec<OsString> = fs::read_dir(directory)
+        .ok()?
+        .map(|e| e.map(|e| e.file_name()))
+        .collect::<Result<_, _>>()
+        .ok()?;
+    pick_entry(names, given, |name| {
+        same_entry(&directory.join(name), name, given, &target)
+    })
+}
+
+/// `listed_dir`, noting in `unknown` a directory whose stored spelling cannot be read.
+fn known_dir(dir: &Path, unknown: &mut Vec<PathBuf>) -> PathBuf {
+    listed_dir(dir).unwrap_or_else(|| {
+        unknown.push(dir.to_owned());
+        dir.to_owned()
+    })
+}
+
+/// `dir` with its last component spelled as its parent directory lists it, or `None` when
+/// that spelling cannot be read and could be `claims` or `checks`.
+fn listed_dir(dir: &Path) -> Option<PathBuf> {
+    let Some(name) = dir.file_name() else {
+        return Some(dir.to_owned());
+    };
+    let up = match dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let stored = fs::canonicalize(up)
+        .ok()
+        .and_then(|up| entry_name(&up, name));
+    match stored {
+        Some(stored) => Some(dir.with_file_name(stored)),
+        None if reserved_name(dir) => None,
+        None => Some(dir.to_owned()),
+    }
+}
+
+/// Whether the last component of `at` could be spelled `claims` or `checks`.
+fn reserved_name(at: &Path) -> bool {
+    let name = at
+        .file_name()
+        .and_then(OsStr::to_str)
+        .map(str::to_lowercase);
+    matches!(name.as_deref(), Some("claims" | "checks"))
+}
+
+fn folded(name: &OsStr) -> Option<String> {
+    name.to_str().map(str::to_lowercase)
+}
+
+/// `given` when listed as is; otherwise the one listed name that is the same file, or among
+/// hard links to it the one spelled like `given`.
+fn pick_entry(
+    names: Vec<OsString>,
+    given: &OsStr,
+    same: impl Fn(&OsStr) -> bool,
+) -> Option<OsString> {
+    if names.iter().any(|n| n == given) {
+        return Some(given.to_owned());
+    }
+    let matches: Vec<OsString> = names.into_iter().filter(|n| same(n)).collect();
+    if let [name] = matches.as_slice() {
+        return Some(name.clone());
+    }
+    let mut alike = matches
+        .into_iter()
+        .filter(|n| folded(n).is_some() && folded(n) == folded(given));
+    match (alike.next(), alike.next()) {
+        (Some(name), None) => Some(name),
+        _ => None,
+    }
+}
+
+/// Whether the listed `name` at `at` is the entry the caller spelled `given`: the same inode
+/// on Unix; elsewhere, where no inode is available, the same name ignoring case.
+#[cfg(unix)]
+fn same_entry(at: &Path, _name: &OsStr, _given: &OsStr, target: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(at).is_ok_and(|m| m.dev() == target.dev() && m.ino() == target.ino())
+}
+
+#[cfg(not(unix))]
+fn same_entry(_at: &Path, name: &OsStr, given: &OsStr, _target: &fs::Metadata) -> bool {
+    folded(name).is_some() && folded(name) == folded(given)
+}
+
 /// A letter or digit that renders: excludes the default-ignorable fillers Unicode still
 /// classes as letters (Hangul and Khmer fillers).
 fn visible_alphanumeric(c: char) -> bool {
@@ -406,6 +928,7 @@ fn visible_alphanumeric(c: char) -> bool {
         )
 }
 
+/// The record kind a `claims/` or `checks/` parent directory holds.
 fn reserved_kind(location: &Path) -> Option<&'static str> {
     match location
         .parent()
@@ -468,10 +991,9 @@ fn check_attribution(at: &str, a: &Attribution, problems: &mut Problems) {
             }
         }
     }
-    if a.delegator
-        .as_deref()
-        .is_some_and(|d| schema::same_identity(d, &a.author.id))
-    {
+    if a.delegator.as_deref().is_some_and(|d| {
+        schema::same_record_identity(d, &a.author.id) && !schema::same_record_identity(d, UNKNOWN)
+    }) {
         problems.push(format!(
             "{at}.delegator: names the author; omit it when nobody else handed the work over"
         ));
@@ -512,7 +1034,7 @@ const HOST: &str = "an http(s) url needs a valid host";
 /// What is wrong with a url reference: it needs an RFC 3986 scheme and something after
 /// it, and `http` and `https` also need a valid host.
 fn url_problem(url: &str) -> Option<&'static str> {
-    if url.contains(char::is_whitespace) {
+    if url.contains(schema::record_space) {
         return Some("a url reference cannot contain whitespace");
     }
     let Some((scheme, rest)) = url.split_once(':').filter(|(scheme, rest)| {
@@ -611,7 +1133,14 @@ fn check_units(claim: &Claim, problems: &mut Problems) {
     }
 }
 
+fn check_date(at: &str, problems: &mut Problems) {
+    if crate::tracker::calendar_day(at).is_none() {
+        problems.push(format!("$.at: {at} is not a calendar date"));
+    }
+}
+
 fn check_claim(claim: &Claim, problems: &mut Problems) {
+    check_date(&claim.at, problems);
     check_attribution("$.attribution", &claim.attribution, problems);
     check_units(claim, problems);
     check_evidence("$.sources", &claim.sources, problems);
@@ -722,6 +1251,7 @@ fn check_step(at: &str, step: &Step, problems: &mut Problems) {
 }
 
 fn check_check(check: &Check, problems: &mut Problems) {
+    check_date(&check.at, problems);
     check_attribution("$.attribution", &check.attribution, problems);
     let mut environments = vec![("$.environment".to_string(), &check.environment)];
     for (u, unit) in check.units.iter().enumerate() {
@@ -803,7 +1333,10 @@ pub struct Assessment {
     /// The checker is not the claim's author (ignoring case and surrounding space), and
     /// neither is unknown.
     pub independent: bool,
-    /// An independent check in which every unit passed.
+    /// The checker observed the results itself rather than importing another system's
+    /// report (`basis: reported`).
+    pub observed: bool,
+    /// An independent, observed check in which every unit passed.
     pub verifies: bool,
 }
 
@@ -885,14 +1418,16 @@ pub fn assess(claim: &Claim, check: &Check) -> Result<Assessment, Problems> {
     let (checker, author) = (&check.attribution.author.id, &claim.attribution.author.id);
     let independent = !schema::blank_text(checker)
         && !schema::blank_text(author)
-        && !schema::same_identity(checker, author)
-        && !schema::same_identity(checker, UNKNOWN)
-        && !schema::same_identity(author, UNKNOWN);
+        && !schema::same_record_identity(checker, author)
+        && !schema::same_record_identity(checker, UNKNOWN)
+        && !schema::same_record_identity(author, UNKNOWN);
+    let observed = check.basis.is_observed();
     Ok(Assessment {
-        verifies: independent && outcome == Outcome::Passed,
+        verifies: independent && observed && outcome == Outcome::Passed,
         units,
         outcome,
         independent,
+        observed,
     })
 }
 
@@ -940,18 +1475,17 @@ impl RecordSet {
             }
             files.sort();
             for file in files {
-                let name = file
+                if file
                     .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or_default();
-                if name.starts_with('.') {
+                    .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
+                {
                     continue;
                 }
                 if file.extension().and_then(|e| e.to_str()) != Some("yaml") {
                     problems.push(format!("{}: not a <id>.yaml record", file.display()));
                     continue;
                 }
-                match load(&file) {
+                match load_entry(&file, true) {
                     Ok(record) => {
                         let id = record.id().to_owned();
                         if !directory.starts_with(record.kind()) {
@@ -1107,6 +1641,60 @@ mod tests {
                 .expect("assess")
                 .independent
         );
+        for padded in ["\u{FEFF}implementer-agent", "unknown\u{FEFF}"] {
+            let mut padded_check = check(&all);
+            padded_check.attribution.author.id = padded.into();
+            let assessment = assess(&claim(CLAIM), &padded_check).expect("assess");
+            assert!(!assessment.independent, "{padded:?}");
+        }
+    }
+
+    #[test]
+    fn names_are_checked_as_the_directory_lists_them() {
+        let names = || vec![OsString::from("a.yaml"), OsString::from("sample.yaml")];
+        let ignore_case = |n: &OsStr| n.eq_ignore_ascii_case("SAMPLE.yaml");
+        let pick = |given: &str, same: &dyn Fn(&OsStr) -> bool| {
+            pick_entry(names(), OsStr::new(given), same).map(|n| n.to_string_lossy().into_owned())
+        };
+        assert_eq!(
+            pick("SAMPLE.yaml", &ignore_case).as_deref(),
+            Some("sample.yaml")
+        );
+        assert_eq!(pick("a.yaml", &|_| true).as_deref(), Some("a.yaml"));
+        assert_eq!(pick("b.yaml", &|_| true), None);
+        let root = std::env::temp_dir().join(format!("concordance-entry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("claims")).expect("mkdir");
+        fs::write(root.join("claims/widget.release-checks-pass.yaml"), CLAIM).expect("write");
+        assert!(load(root.join("claims/./widget.release-checks-pass.yaml")).is_ok());
+        assert_eq!(
+            entry_name(
+                &root.join("claims"),
+                OsStr::new("widget.release-checks-pass.yaml")
+            ),
+            Some("widget.release-checks-pass.yaml".into())
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_reported_check_never_verifies() {
+        let reported = edit(
+            CHECK,
+            "  - unit: linux-packaging\n    outcome: not-run\n    reason: The checker had no Linux machine.\n",
+            "  - unit: linux-packaging\n    outcome: passed\n    steps:\n      - method: inspection\n        outcome: passed\n        evidence:\n          - kind: url\n            ref: https://ci.example.org/example/widget/runs/1\n            note: The run reported success.\n",
+        );
+        let observed = assess(&claim(CLAIM), &check(&reported)).expect("assess");
+        assert!(observed.observed && observed.verifies);
+        let reported = edit(
+            &reported,
+            "claim: widget.release-checks-pass\n",
+            "claim: widget.release-checks-pass\nbasis: reported\n",
+        );
+        let assessment = assess(&claim(CLAIM), &check(&reported)).expect("assess");
+        assert_eq!(assessment.outcome, Outcome::Passed);
+        assert!(assessment.independent && !assessment.observed && !assessment.verifies);
+        assert!(problems(&edit(&reported, "basis: reported", "basis: claimed")).contains("basis"));
     }
 
     #[test]
@@ -1194,7 +1782,8 @@ mod tests {
         }
         let sha256 = "ab".repeat(32);
         claim(&edit(CLAIM, SHA, &sha256));
-        let other = assess(&claim(CLAIM), &check(&edit(CHECK, SHA, &"0".repeat(40))));
+        let zeros = format!("\"{}\"", "0".repeat(40));
+        let other = assess(&claim(CLAIM), &check(&edit(CHECK, SHA, &zeros)));
         assert!(other.expect_err("other commit")[0].contains("differs from the claim"));
     }
 
@@ -1223,6 +1812,13 @@ mod tests {
             "  delegator: implementer-agent"
         ))
         .contains("delegator: names the author"));
+        let unknown = edit(
+            &edit(CHECK, "    id: checker-agent", "    id: unknown"),
+            "  delegator: example-coordinator",
+            "  delegator: Unknown",
+        );
+        let assessment = assess(&claim(CLAIM), &check(&unknown)).expect("assess");
+        assert!(!assessment.independent && !assessment.verifies);
         assert!(problems(&edit(CLAIM, "    account: implementer-bot\n", ""))
             .contains("missing required field account"));
     }
@@ -1253,7 +1849,7 @@ mod tests {
         let twice = edit(
             CLAIM,
             "commit: ",
-            &format!("commit: {}\ncommit: ", "0".repeat(40)),
+            &format!("commit: \"{}\"\ncommit: ", "0".repeat(40)),
         );
         assert!(problems(&twice).contains("duplicate entry"));
     }
@@ -1368,8 +1964,19 @@ mod tests {
             "https://ex%41mple.org/a",
             "mailto:team@example.org",
             "urn:example:a",
+            "https://example.org/a%EF%BB%BFb",
         ] {
             assert!(url_problem(valid).is_none(), "{valid}");
+        }
+        for spaced in [
+            "https://example.org/a\u{FEFF}b",
+            "https://example.org/a\u{0085}b",
+        ] {
+            assert_eq!(
+                url_problem(spaced),
+                Some("a url reference cannot contain whitespace"),
+                "{spaced:?}"
+            );
         }
         assert_eq!(url_problem("https://[]/log"), Some(HOST));
         assert_eq!(
@@ -1411,11 +2018,7 @@ mod tests {
 
     #[test]
     fn mapping_keys_are_strings() {
-        let tools = edit(
-            CHECK,
-            "  tools:\n",
-            "  tools:\n    0x10: a\n    \"16\": b\n",
-        );
+        let tools = edit(CHECK, "  tools:\n", "  tools:\n    16: a\n    \"10\": b\n");
         assert!(problems(&tools).contains("is not a string"));
     }
 
@@ -1478,6 +2081,21 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("claims")).expect("mkdir");
         fs::write(root.join("claims/.gitkeep"), "").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            // Filesystems that only store UTF-8 names (APFS) refuse this name.
+            let hidden = std::ffi::OsStr::from_bytes(b".hidden-\xff");
+            if let Err(e) = fs::write(root.join("claims").join(hidden), "") {
+                let illegal = match std::env::consts::OS {
+                    "linux" | "android" => Some(84),
+                    "macos" | "ios" => Some(92),
+                    "freebsd" | "dragonfly" => Some(86),
+                    _ => None,
+                };
+                assert_eq!(e.raw_os_error(), illegal, "create hidden file: {e}");
+            }
+        }
         assert!(RecordSet::load(&root).is_ok());
         fs::write(root.join("claims/widget.release-checks-pass.yml"), CLAIM).expect("write");
         let text = RecordSet::load(&root).expect_err("yml").join("\n");
@@ -1490,6 +2108,15 @@ mod tests {
             let text = RecordSet::load(&root).expect_err("dangling").join("\n");
             assert!(text.contains("not a directory"), "{text}");
             let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn record_dates_are_calendar_dates() {
+        assert!(parse(&edit(CLAIM, "at: 2026-12-01", "at: 2024-02-29")).is_ok());
+        for (text, record) in [(CLAIM, "claim"), (CHECK, "check")] {
+            let found = problems(&edit(text, "at: 2026-12-01", "at: 2025-02-29"));
+            assert!(found.contains("not a calendar date"), "{record}: {found}");
         }
     }
 
@@ -1586,6 +2213,270 @@ mod tests {
             "{text}"
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_integral_version_may_be_written_as_a_decimal() {
+        assert!(parse(&edit(CLAIM, "version: 1\n", "version: 1.0\n")).is_ok());
+        assert!(parse(&edit(CLAIM, "version: 1\n", "version: 0.1e1\n")).is_ok());
+        for version in [
+            "1.5",
+            "2.0",
+            "1.00000000000000001",
+            "1e-1",
+            "1e99999999999999999",
+        ] {
+            let text = edit(CLAIM, "version: 1\n", &format!("version: {version}\n"));
+            assert!(problems(&text).contains("$.version"), "{version}");
+        }
+    }
+
+    #[test]
+    fn records_use_plain_yaml() {
+        let exit = |written: &str| {
+            edit(
+                CHECK,
+                "argv: [cargo, test, --locked]\n        exit_code: 0\n",
+                &format!("argv: [cargo, test, --locked]\n        exit_code: {written}\n"),
+            )
+        };
+        for zero in ["0", "-0", "0.0"] {
+            assert!(parse(&exit(zero)).is_ok(), "{zero}");
+        }
+        let statement = "statement: \"`cargo test --locked` exits 0.\"";
+        let huge_hex = format!("0x{}", "F".repeat(70));
+        for spelling in [
+            "00", "01", "+0", "+1", "-00", "0x0", "0x1F", "0o17", "0b1", "-0x1", "+0o7", &huge_hex,
+        ] {
+            for text in [
+                exit(spelling),
+                edit(CLAIM, "version: 1", &format!("version: {spelling}")),
+                edit(CLAIM, statement, &format!("statement: {spelling}")),
+            ] {
+                assert!(problems(&text).contains("plain decimal"), "{spelling}");
+            }
+        }
+        let tools = "  tools:\n    cargo: 1.99.1\n";
+        assert!(CHECK.contains(tools));
+        for (decorated, what) in [
+            ("  tools: !cargo 1.99.1\n", "tags"),
+            ("  tools: ! x\n", "tags"),
+            ("  tools: !!str x\n", "tags"),
+            ("  tools: !!map\n    cargo: 1.99.1\n", "tags"),
+            ("  tools: &t\n    cargo: 1.99.1\n", "anchors"),
+        ] {
+            let found = problems(&edit(CHECK, tools, decorated));
+            assert!(
+                found.contains(&format!("records do not use {what}")),
+                "{decorated}"
+            );
+        }
+        for (spelling, what) in [
+            ("!!int 1", "tags"),
+            ("!!int\n  1", "tags"),
+            ("&v 1", "anchors"),
+            ("!!str 1", "tags"),
+        ] {
+            let found = problems(&edit(CLAIM, "version: 1", &format!("version: {spelling}")));
+            assert!(
+                found.contains(&format!("records do not use {what}")),
+                "{spelling}"
+            );
+        }
+        let aliased = edit(CLAIM, "principal: ", "principal: &p ");
+        let aliased = format!("{aliased}x-alias: *p\n");
+        assert!(problems(&aliased).contains("records do not use anchors"));
+        let alias_only = edit(CLAIM, statement, "statement: *p");
+        assert!(problems(&alias_only).contains("records do not use aliases"));
+        let nines = "9".repeat(310);
+        for number in ["1", "1e999", ".inf", &nines] {
+            assert!(
+                problems(&edit(CLAIM, statement, &format!("statement: {number}")))
+                    .contains("statement"),
+                "{number}"
+            );
+        }
+        let quoted_nines = format!("\"{nines}\"");
+        for text in ["\"01\"", "'0b1'", "0x", "1_000", "0b2", &quoted_nines] {
+            assert!(
+                parse(&edit(CLAIM, statement, &format!("statement: {text}"))).is_ok(),
+                "{text}"
+            );
+        }
+        for arg in ["0b hello", "+0x 1", "-0o7 x", "0b", "0b2", "0x1F trailing"] {
+            let ran = check(&edit(
+                CHECK,
+                "argv: [cargo, test, --locked]",
+                &format!("argv: [cargo, {arg}, --locked]"),
+            ));
+            assert_eq!(ran.units[0].steps[0].argv[1], arg);
+        }
+        assert_eq!(core_int("0x1F").as_deref(), Some("31"));
+        assert_eq!(core_int("-000").as_deref(), Some("0"));
+        assert_eq!(core_int("0x"), None);
+        assert_eq!(infinite_float("-1e999").as_deref(), Some("-.inf"));
+        assert_eq!(infinite_float("1e308"), None);
+        assert!(parse("record: claim\nversion: [01\n").is_err());
+    }
+
+    #[test]
+    fn decimal_exit_codes_keep_their_exact_value() {
+        let at = "argv: [cargo, test, --locked]\n        exit_code: 0\n";
+        let ran = |exit: &str, expected: &str| {
+            edit(
+                CHECK,
+                at,
+                &format!(
+                    "argv: [cargo, test, --locked]\n        exit_code: {exit}\n        expected_exit_code: {expected}\n"
+                ),
+            )
+        };
+        assert!(parse(&ran("3.0", "3")).is_ok());
+        assert!(parse(&ran("9007199254740992.0", "9007199254740992")).is_ok());
+        assert!(parse(&ran("9007199254740993.0", "9007199254740992")).is_err());
+        assert!(parse(&ran("1.00000000000000001", "1")).is_err());
+        assert_eq!(
+            exact_integer("-9223372036854775808.0"),
+            Some(Value::from(i64::MIN))
+        );
+        assert_eq!(exact_integer("1.2e1"), Some(Value::from(12u64)));
+        assert_eq!(exact_integer("0.0e5"), Some(Value::from(0u64)));
+        assert_eq!(exact_integer("18446744073709551616.0"), None);
+        assert_eq!(exact_integer(".inf"), None);
+        assert_eq!(exact_integer("0.1e-9223372036854775808"), None);
+        for zero in [
+            "0.0e+9223372036854775807",
+            "0.0e+9223372036854775808",
+            "-0.0e-9223372036854775809",
+            "0e99999999999999999999999",
+        ] {
+            assert_eq!(exact_integer(zero), Some(Value::from(0u64)), "{zero}");
+        }
+        for bad in ["0.0e", "0.0e+", "0.0e1.5", "0.0e+-1"] {
+            assert_eq!(exact_integer(bad), None, "{bad}");
+        }
+        assert_eq!(exact_integer("1e9223372036854775807"), None);
+    }
+
+    #[test]
+    fn exit_codes_are_bounded_as_the_reader_stores_them() {
+        let at = "argv: [cargo, test, --locked]\n        exit_code: 0\n";
+        let ran = |code: &str| {
+            edit(
+                CHECK,
+                at,
+                &format!(
+                    "argv: [cargo, test, --locked]\n        exit_code: {code}\n        expected_exit_code: {code}\n"
+                ),
+            )
+        };
+        assert!(parse(&ran("9223372036854775807")).is_ok());
+        assert!(parse(&ran("-9223372036854775808")).is_ok());
+        for zero in ["0.0e+9223372036854775808", "0.0e-9223372036854775809"] {
+            assert!(parse(&ran(zero)).is_ok(), "{zero}");
+        }
+        for code in ["9223372036854775808", "-9223372036854775809"] {
+            let text = problems(&ran(code));
+            assert!(text.contains("exit_code"), "{code}: {text}");
+            assert!(!text.contains("expected i64"), "{code}: {text}");
+        }
+        assert!(problems(&ran("9223372036854775808")).contains("number out of range"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_record_in_an_unlistable_directory_reads_the_same_in_any_case() {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("concordance-unlisted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for directory in ["claims", "plain"] {
+            fs::create_dir_all(root.join(directory)).expect("mkdir");
+        }
+        let id = "widget.release-checks-pass";
+        fs::write(root.join(format!("claims/{id}.yaml")), CLAIM).expect("write");
+        for file in ["any.yaml", "claims", "checks"] {
+            fs::write(root.join("plain").join(file), CLAIM).expect("write");
+        }
+        for directory in ["claims", "plain"] {
+            let search_only = fs::Permissions::from_mode(0o111);
+            fs::set_permissions(root.join(directory), search_only).expect("chmod");
+        }
+        let listable = fs::read_dir(root.join("claims")).is_ok();
+        let exact = load(root.join(format!("claims/{id}.yaml")));
+        let upper = root.join(format!("claims/{}.yaml", id.to_uppercase()));
+        let folded = upper.exists().then(|| load(&upper));
+        let plain: Vec<_> = ["any.yaml", "claims", "checks"]
+            .map(|file| load(root.join("plain").join(file)))
+            .into_iter()
+            .filter(Result::is_err)
+            .collect();
+        for directory in ["claims", "plain"] {
+            let open = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(root.join(directory), open).expect("chmod");
+        }
+        fs::remove_dir_all(&root).expect("cleanup");
+        assert!(plain.is_empty(), "{plain:?}");
+        if listable {
+            return;
+        }
+        let text = exact.expect_err("unlistable").join("\n");
+        assert!(text.contains("cannot list"), "{text}");
+        if let Some(folded) = folded {
+            assert_eq!(
+                folded.expect_err("unlistable").join("\n"),
+                text.replace(id, &id.to_uppercase())
+            );
+        }
+    }
+
+    #[test]
+    fn a_hard_linked_record_is_read_under_its_requested_name() {
+        let names = || vec![OsString::from(".alpha.yaml"), OsString::from("alpha.yaml")];
+        let pick = |given: &str| {
+            pick_entry(names(), OsStr::new(given), |_| true)
+                .map(|n| n.to_string_lossy().into_owned())
+        };
+        assert_eq!(pick("ALPHA.yaml").as_deref(), Some("alpha.yaml"));
+        assert_eq!(pick(".ALPHA.yaml").as_deref(), Some(".alpha.yaml"));
+        assert_eq!(pick("beta.yaml"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn records_directory_names_are_read_as_listed() {
+        let root = std::env::temp_dir().join(format!("concordance-dircase-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for directory in ["store", "plain/Claims"] {
+            fs::create_dir_all(root.join(directory)).expect("mkdir");
+        }
+        std::os::unix::fs::symlink(root.join("store"), root.join("claims")).expect("link");
+        fs::write(root.join("store/wrong.yaml"), CLAIM).expect("write");
+        fs::write(root.join("plain/Claims/wrong.yaml"), CLAIM).expect("write");
+        assert!(load(root.join("claims/wrong.yaml")).is_err());
+        assert!(load(root.join("plain/Claims/wrong.yaml")).is_ok());
+        // Where the filesystem ignores case, the other spelling must give the same result.
+        if root.join("CLAIMS").exists() {
+            assert!(load(root.join("CLAIMS/wrong.yaml")).is_err());
+            assert!(load(root.join("plain/claims/wrong.yaml")).is_ok());
+            // A record set opens `claims` whatever case lists it, so it checks link targets.
+            let id = "widget.release-checks-pass";
+            fs::remove_file(root.join("plain/Claims/wrong.yaml")).expect("rm");
+            fs::write(root.join("plain/alternate.txt"), CLAIM).expect("write");
+            std::os::unix::fs::symlink(
+                root.join("plain/alternate.txt"),
+                root.join(format!("plain/Claims/{id}.yaml")),
+            )
+            .expect("link");
+            let text = RecordSet::load(root.join("plain"))
+                .expect_err("misnamed target")
+                .join("\n");
+            assert!(
+                text.contains(&format!("file must be named {id}.yaml")),
+                "{text}"
+            );
+        }
+        fs::remove_dir_all(&root).expect("cleanup");
     }
 
     #[cfg(unix)]

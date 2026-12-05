@@ -1,0 +1,9 @@
+repo_root = "."
+
+[platforms]
+web = "."
+android = "."
+
+[report]
+baseline = "web"
+target = "android"

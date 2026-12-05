@@ -79,6 +79,18 @@ pub(crate) fn record_mut<'a>(
     create: Option<Status>,
 ) -> Result<Option<&'a mut Mapping>> {
     let entry = find(value, entry_id).ok_or("entry not found in its area file")?;
+    platform_record_mut(entry, entry_id, detail_id, surface, platform, create)
+}
+
+/// Locate the target when the caller already holds its entry.
+pub(crate) fn platform_record_mut<'a>(
+    entry: &'a mut Mapping,
+    entry_id: &str,
+    detail_id: Option<&str>,
+    surface: Option<&str>,
+    platform: &str,
+    create: Option<Status>,
+) -> Result<Option<&'a mut Mapping>> {
     let holder = match detail_id {
         None => entry,
         Some(detail) => entry

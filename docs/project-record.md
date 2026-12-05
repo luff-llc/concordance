@@ -36,15 +36,29 @@ is not its ID, a record in the other kind's directory, a duplicate ID, a check w
 is absent, a `supersedes` that names no record of the same kind or forms a loop, and a
 `claims` or `checks` that is not a directory or cannot be read (only an absent one is
 skipped). The root itself must be a directory, and a `claims` or `checks` link must resolve to one.
-Every other entry except dotfiles must be a `.yaml` record. Each
+Every other entry except dotfiles (any name whose first byte is `.`) must be a `.yaml` record. Each
 listed entry must be named `<id>.yaml` and hold its directory's kind; the file a link
 resolves to must too, wherever it lives, including through a linked `claims` or `checks`
-directory.
+directory. File and directory names are checked as their directories list them, so on a
+case-insensitive filesystem a path typed in another case gives the same result. A record
+whose `claims`, `checks` or file name cannot be read that way, because its directory
+cannot be listed, is rejected rather than checked against the name as typed. A record
+set finds its `claims` and `checks` directories by looking those names up in the root, so
+on a case-insensitive filesystem a directory stored as `Checks` is read as the set's checks;
+loading one file judges only the names along its own path.
 
-Both kinds carry `record` (`claim` or `check`), `version: 1`, `repository` (where the
+Both kinds carry `record` (`claim` or `check`), `version: 1` (any integral number, as
+JSON Schema counts `1.0`; the same goes for exit codes), `repository` (where the
 commit lives) and `commit`: a full lowercase 40-character SHA-1 or 64-character SHA-256.
 An abbreviated commit is rejected, as it is in a catalog verification (see
 [format](format.md)).
+
+Records are written in a YAML subset that every YAML schema types the same way, so the
+published schema reads them as `concordance::project_record` does. A record uses no
+anchors (`&a`), aliases (`*a`) or tags (`!!int`, `!!str`, `!x`, `!`), and writes every
+integer in plain decimal: `0`, `42`, `-1`, never `01`, `+1`, `0x1F`, `0o17` or `0b1`. A
+record that breaks either rule is rejected, naming the line. Quote text that looks like a
+number, including a commit made only of decimal digits.
 
 ## Claim
 
@@ -121,7 +135,8 @@ Each step has a `method` and an `outcome` (`passed`, `failed` or `not-run`):
 
 A step with `argv` that ran records its observed `exit_code`. It passed exactly when the
 exit code equals `expected_exit_code` (default 0), so a step that checks a rejection
-records `expected_exit_code: 1`. A step with no `argv` has no exit code. A `not-run` step
+records `expected_exit_code: 1`. Both are signed 64-bit integers, and the schema states
+that range. A step with no `argv` has no exit code. A `not-run` step
 has no exit code and says why in `reason`; only `not-run` steps have a `reason`. Use `notes` for remarks on work that ran.
 
 ### Outcomes
@@ -138,9 +153,13 @@ Outcomes are derived bottom-up, and each stored outcome must equal its derivatio
   way; a unit the check does not mention counts as `not-run`.
 
 A check is **independent** when its author's `id` differs from the claim author's,
-ignoring case and surrounding space, and neither is `unknown`: the rule catalog
-verifications use for `by` and `implemented_by`. A check **verifies** its claim when it is
-independent and its outcome is `passed`. `assess` validates both records again first, so
+ignoring case and surrounding record whitespace, and neither is `unknown`: the rule
+catalog verifications use for `by` and `implemented_by`. A check is **observed** unless it
+says `basis: reported`, meaning its results are imported from another system's report
+(a CI run's status, say) rather than seen by the checker; a reported result is not an
+observation. A check **verifies** its claim when it is independent, observed and its
+outcome is `passed`, so a reported check keeps its checker's identity and outcomes but
+never verifies. `assess` validates both records again first, so
 an edited value whose stored outcome no longer matches its steps is rejected. Like catalog `verified`, neither is ever stored.
 
 ## Attribution
@@ -159,9 +178,10 @@ attribution:
     account: checker-bot          # the account it was published under, or "unknown"
 ```
 
-No identity field may be blank; write `unknown` instead. Every text field (statements,
+`at` must be a real calendar date (`2025-02-29` is rejected). No identity field may be blank; write `unknown` instead. Every text field (statements,
 reasons, evidence references, capture and journey references) needs a non-whitespace
-character, where whitespace is Unicode `White_Space` plus U+FEFF (the schema pattern
+character, where whitespace is Unicode `White_Space` plus U+FEFF; a url reference may
+contain none of it (percent-encode it instead) (the schema pattern
 `[^\s\u0085\uFEFF]` gives the same set in ECMAScript). A capture key or journey reference needs an ASCII letter or digit, as catalog
 evidence does, and a journey's path and test name each need a visible letter or digit (any
 script), so an invisible character such as U+200B names nothing. The test name is the last

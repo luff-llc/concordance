@@ -4,10 +4,11 @@
 //! `cargo run --locked --example validate_record -- claim.yaml check.yaml`
 use concordance::project_record::{assess, load, Record};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let paths: Vec<String> = std::env::args().skip(1).collect();
+    let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if paths.is_empty() {
         eprintln!("usage: validate_record <record.yaml>...");
         return ExitCode::from(2);
@@ -18,6 +19,7 @@ fn main() -> ExitCode {
     let mut ids = BTreeSet::new();
     for path in &paths {
         let record = load(path);
+        let path = path.display();
         if let Ok(record) = &record {
             if !ids.insert(record.id().to_owned()) {
                 failed = true;
@@ -30,7 +32,7 @@ fn main() -> ExitCode {
                 println!("ok: {path}: claim {}", claim.id);
                 claims.insert(claim.id.clone(), claim);
             }
-            Ok(Record::Check(check)) => checks.push((path, check)),
+            Ok(Record::Check(check)) => checks.push((path.to_string(), check)),
             Err(problems) => {
                 failed = true;
                 for problem in problems {
@@ -56,12 +58,13 @@ fn main() -> ExitCode {
                     .map(|(unit, outcome)| format!("{unit} {outcome}"))
                     .collect();
                 println!(
-                    "ok: {path}: check {} of {}: {} ({}); independent: {}; verifies the claim: {}",
+                    "ok: {path}: check {} of {}: {} ({}); independent: {}; observed: {}; verifies the claim: {}",
                     check.id,
                     claim.id,
                     assessment.outcome,
                     units.join(", "),
                     if assessment.independent { "yes" } else { "no" },
+                    if assessment.observed { "yes" } else { "no (reported)" },
                     if assessment.verifies { "yes" } else { "no" },
                 );
             }
