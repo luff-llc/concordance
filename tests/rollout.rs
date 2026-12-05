@@ -14,7 +14,7 @@ impl Scratch {
             std::process::id(),
             NUMBER.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&dir).unwrap();
+        fs::create_dir(&dir).expect("test setup");
         Self(dir)
     }
 }
@@ -29,7 +29,7 @@ fn cli(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_concordance"))
         .args(args)
         .output()
-        .unwrap()
+        .expect("test setup")
 }
 
 fn fixture() -> &'static str {
@@ -41,22 +41,22 @@ fn blank(dir: &Path) {
         dir.join("catalog.toml"),
         "[platforms]\nios = '.'\nandroid = '.'\nweb = '.'\n",
     )
-    .unwrap();
+    .expect("test setup");
 }
 
 #[test]
 fn a_blank_baseline_produces_inventory_guidance_and_leaves_validation_unchanged() {
     let temp = Scratch::new();
     blank(&temp.0);
-    let dir = temp.0.to_str().unwrap();
+    let dir = temp.0.to_str().expect("test setup");
     // A bare config, a newly initialized empty directory and an explicit empty catalog
     // sequence all represent useful starting points for planning.
     for step in 0..3 {
         if step == 1 {
-            fs::create_dir(temp.0.join("catalog")).unwrap();
+            fs::create_dir(temp.0.join("catalog")).expect("test setup");
         }
         if step == 2 {
-            fs::write(temp.0.join("catalog/blank.yaml"), "[]").unwrap();
+            fs::write(temp.0.join("catalog/blank.yaml"), "[]").expect("test setup");
         }
         let out = cli(&[
             "rollout",
@@ -71,7 +71,7 @@ fn a_blank_baseline_produces_inventory_guidance_and_leaves_validation_unchanged(
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let doc: Value = serde_json::from_slice(&out.stdout).expect("test setup");
         let inventory = cli(&["inventory", dir, "--platform", "ios", "--uncatalogued"]);
         assert!(
             inventory.status.success(),
@@ -82,9 +82,9 @@ fn a_blank_baseline_produces_inventory_guidance_and_leaves_validation_unchanged(
         assert_eq!(app["behaviors"], 0);
         assert!(app["inventory_guidance"]
             .as_str()
-            .unwrap()
+            .expect("test setup")
             .contains("inventory"));
-        assert_eq!(app["targets"].as_array().unwrap().len(), 2);
+        assert_eq!(app["targets"].as_array().expect("test setup").len(), 2);
         assert_eq!(
             doc["catalogs"][0]["targets"][0]["independently_verified"],
             1
@@ -95,7 +95,7 @@ fn a_blank_baseline_produces_inventory_guidance_and_leaves_validation_unchanged(
         assert_eq!(web["packaging"], serde_json::json!([]));
     }
     assert!(!cli(&["validate", dir]).status.success());
-    fs::write(temp.0.join("catalog/blank.yaml"), "not: a-list").unwrap();
+    fs::write(temp.0.join("catalog/blank.yaml"), "not: a-list").expect("test setup");
     assert!(!cli(&["rollout", dir, "--platform", "android"])
         .status
         .success());
@@ -126,7 +126,7 @@ required_grant = "documents.read"
 status = "pending"
 "#,
     )
-    .unwrap();
+    .expect("test setup");
     let args = [
         "rollout",
         fixture(),
@@ -135,7 +135,7 @@ status = "pending"
         "--platform",
         "android",
         "--evidence",
-        file.to_str().unwrap(),
+        file.to_str().expect("test setup"),
     ];
     let mut json_args = args.to_vec();
     json_args.push("--json");
@@ -145,7 +145,7 @@ status = "pending"
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let doc: Value = serde_json::from_slice(&out.stdout).expect("test setup");
     let targets = &doc["catalogs"][0]["targets"];
     assert_eq!(targets[0]["prerequisites"], serde_json::json!([]));
     assert_eq!(targets[1]["packaging"][0]["status"], "confirmed");
@@ -157,18 +157,18 @@ status = "pending"
         "--platform",
         "ios",
         "--evidence",
-        file.to_str().unwrap(),
+        file.to_str().expect("test setup"),
         "--json",
     ]);
     assert!(single.status.success());
-    let narrowed: Value = serde_json::from_slice(&single.stdout).unwrap();
+    let narrowed: Value = serde_json::from_slice(&single.stdout).expect("test setup");
     assert_eq!(
         narrowed["catalogs"][0]["targets"],
         serde_json::json!([targets[0]])
     );
     let text = cli(&args);
     assert!(text.status.success());
-    let text = String::from_utf8(text.stdout).unwrap();
+    let text = String::from_utf8(text.stdout).expect("test setup");
     for expected in [
         "Packaged: confirmed",
         "Deployed: no receipt supplied",
