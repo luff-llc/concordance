@@ -107,9 +107,9 @@ impl Edit {
 // effective records inherited by another platform. Tracking notes can change freely.
 type Proofs = BTreeMap<(String, String), Json>;
 
-fn proofs(entry: &Value, order: &[(String, String)]) -> Result<Proofs> {
+fn proofs(entry: &Value, order: &[(String, String)], config: &Config) -> Result<Proofs> {
     let mut value = serde_json::to_value(entry)?;
-    let inherited = inherit(&mut value, order);
+    let inherited = inherit(&mut value, order, &config.surfaces);
     let mut found = BTreeMap::new();
     let mut scan = |holder: &Json, detail: Option<usize>| {
         let Some(platforms) = holder["platforms"].as_object() else {
@@ -231,8 +231,8 @@ pub fn preview(
                     .map_err(|e| format!("{} ({}): {e}", edit.target, edit.platform))?;
             }
             if old != new {
-                let before = proofs(old, &order)?;
-                let after = proofs(new, &order)?;
+                let before = proofs(old, &order, config)?;
+                let after = proofs(new, &order, config)?;
                 if let Some(key) = before
                     .keys()
                     .chain(after.keys())
