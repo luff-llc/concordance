@@ -2,7 +2,7 @@
 use crate::project_record::{parse, Evidence, EvidenceKind, Record};
 use crate::{safe_relative, split_anchor, Result};
 use cap_fs_ext::{ambient_authority, FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
-use cap_primitives::fs::{open, open_ambient_dir, open_dir_nofollow, open_parent_dir, OpenOptions};
+use cap_primitives::fs::{open, open_ambient_dir, open_dir_nofollow, OpenOptions};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
@@ -29,17 +29,36 @@ pub struct Finding<'a> {
 }
 
 impl RecordCheckout {
+    /// The checkout's parent folders are resolved as the operating system names them,
+    /// so a checkout under a linked folder (`/tmp` and `$TMPDIR` on macOS) opens. The
+    /// checkout itself must not be a link, and nothing inside it is followed.
     pub fn open(path: &Path) -> Result<Self> {
         let path = std::path::absolute(path)?;
-        let root = path.ancestors().last().ok_or("missing filesystem root")?;
+        let mut parts = path.components();
+        let last = match parts.next_back() {
+            Some(Component::Normal(name)) => name,
+            _ => return Err("invalid checkout path".into()),
+        };
+        let parent = parts.as_path().canonicalize()?;
+        let root = parent.ancestors().last().ok_or("missing filesystem root")?;
         let mut dir = open_ambient_dir(root, ambient_authority())?;
-        for part in path.strip_prefix(root)?.components() {
+        for part in parent.strip_prefix(root)?.components() {
             dir = match part {
                 Component::Normal(name) => open_dir_nofollow(&dir, Path::new(name))?,
-                Component::ParentDir => open_parent_dir(&dir, ambient_authority())?,
                 _ => return Err("invalid checkout path".into()),
             };
         }
+        let dir = match open_dir_nofollow(&dir, Path::new(last)) {
+            Ok(dir) => dir,
+            Err(_) if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) => {
+                return Err(format!(
+                    "checkout {} is a symbolic link; pass the folder it points to",
+                    path.display()
+                )
+                .into())
+            }
+            Err(error) => return Err(error.into()),
+        };
         Ok(Self(dir))
     }
 
@@ -222,6 +241,15 @@ mod tests {
         symlink(fixture.join("check.yaml"), path.join("check.yaml"))?;
         let checkout = RecordCheckout::open(&path)?;
         assert!(RecordCheckout::open(&path.join("linked")).is_err());
+        // A linked parent folder is resolved; only the checkout itself must not be a link.
+        let parent_link = path.with_extension("parent-link");
+        symlink(
+            fixture.parent().ok_or("fixture has no parent")?,
+            &parent_link,
+        )?;
+        let through = RecordCheckout::open(&parent_link.join("pinned"));
+        fs::remove_file(&parent_link)?;
+        assert!(through?.load_record("check.yaml").is_ok());
         assert!(checkout.load_record("linked/check.yaml").is_err());
         assert!(checkout.load_record("check.yaml").is_err());
         let fifo = path.join("pipe");

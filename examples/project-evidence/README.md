@@ -2,7 +2,9 @@
 
 Pass the checkout that contains the attachment bytes. It can be a later checkout than
 the subject commit named by the record. The optional second argument selects a
-repo-relative record file and defaults to `check.yaml`.
+repo-relative record file and defaults to `check.yaml`. The checkout may sit under a linked
+folder (such as `/tmp` on macOS), but it must not itself be a link, and no link inside it
+is followed.
 
 ```sh
 cargo run --locked --example verify_record_evidence -- examples/project-evidence/pinned
