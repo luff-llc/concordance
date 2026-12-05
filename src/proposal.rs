@@ -107,30 +107,38 @@ impl Edit {
 // effective records inherited by another platform. Tracking notes can change freely.
 type Proofs = BTreeMap<(String, String), Json>;
 
-fn proofs(entry: &Value, order: &[(String, String)]) -> Result<Proofs> {
-    let mut value = serde_json::to_value(entry)?;
-    let inherited = inherit(&mut value, order);
+fn proofs(entry: &Value, order: &[(String, String)], config: &Config) -> Result<Proofs> {
+    let raw = serde_json::to_value(entry)?;
+    let mut value = raw.clone();
+    let inherited = inherit(&mut value, order, &config.surfaces);
     let mut found = BTreeMap::new();
     let mut scan = |holder: &Json, detail: Option<usize>| {
         let Some(platforms) = holder["platforms"].as_object() else {
             return;
         };
         for (platform, record) in platforms {
-            let mut origin = platform.as_str();
-            while inherited.iter().any(|(i, p)| *i == detail && p == origin) {
-                let Some((_, parent)) = order.iter().find(|(child, _)| child == origin) else {
-                    break;
-                };
-                origin = parent;
-            }
             let id = holder["id"].as_str().unwrap_or_default();
             let label = if detail.is_some() {
                 format!("{}#{id}", value["id"].as_str().unwrap_or_default())
             } else {
                 id.to_owned()
             };
-            let mut inspect = |label: String, r: &Json| {
+            let mut inspect = |label: String, surface: Option<&str>, r: &Json| {
                 if !r["verification"].is_null() {
+                    let mut origin = platform.as_str();
+                    // A surface can inherit its review independently of the enclosing record.
+                    while match surface {
+                        Some(id) => {
+                            raw["platforms"][origin]["surfaces"][id]["verification"].is_null()
+                        }
+                        None => inherited.iter().any(|(i, p)| *i == detail && p == origin),
+                    } {
+                        let Some((_, parent)) = order.iter().find(|(child, _)| child == origin)
+                        else {
+                            break;
+                        };
+                        origin = parent;
+                    }
                     found.insert(
                         (label, platform.clone()),
                         serde_json::json!([
@@ -144,10 +152,10 @@ fn proofs(entry: &Value, order: &[(String, String)]) -> Result<Proofs> {
                     );
                 }
             };
-            inspect(label.clone(), record);
+            inspect(label.clone(), None, record);
             if let Some(surfaces) = record["surfaces"].as_object() {
                 for (surface, sub) in surfaces {
-                    inspect(format!("{label}@{surface}"), sub);
+                    inspect(format!("{label}@{surface}"), Some(surface), sub);
                 }
             }
         }
@@ -231,8 +239,8 @@ pub fn preview(
                     .map_err(|e| format!("{} ({}): {e}", edit.target, edit.platform))?;
             }
             if old != new {
-                let before = proofs(old, &order)?;
-                let after = proofs(new, &order)?;
+                let before = proofs(old, &order, config)?;
+                let after = proofs(new, &order, config)?;
                 if let Some(key) = before
                     .keys()
                     .chain(after.keys())

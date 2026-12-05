@@ -6,8 +6,8 @@ mod rebase;
 pub mod strings;
 mod version;
 pub use continuous::{
-    parse_date, patch_paths, today, GateFile, GateInput, GateReport, ReleaseFinding, SyncChange,
-    SyncOptions, SyncReport,
+    parse_date, patch_paths, today, waiver_reason, waivers, waivers_markdown, GateFile, GateInput,
+    GateReport, ReleaseFinding, SyncChange, SyncOptions, SyncReport, Waiver,
 };
 pub use version::{VersionReport, VersionResult};
 pub mod log;
@@ -181,6 +181,7 @@ impl Catalog {
             ),
             ("baselines", config.baselines.keys().collect()),
             ("source_globs", config.source_globs.keys().collect()),
+            ("gate", config.gate.keys().collect()),
         ] {
             for name in names {
                 if !config.platforms.contains_key(name) {
@@ -197,10 +198,7 @@ impl Catalog {
         let mut files = fs::read_dir(&data_dir)?
             .map(|e| e.map(|e| e.path()))
             .collect::<std::io::Result<Vec<_>>>()?;
-        files.retain(|p| {
-            matches!(p.extension().and_then(|e| e.to_str()), Some("yaml" | "yml"))
-                && (nested || p.file_name().and_then(|s| s.to_str()) != Some("tokens.yaml"))
-        });
+        files.retain(|p| is_area_yaml(p, nested));
         files.sort();
         // A fresh `init` catalog has an empty `catalog/` directory and is valid.
         if files.is_empty() && !nested && !allow_blank {
@@ -276,7 +274,7 @@ impl Catalog {
             let order = inheritance_order(&catalog.config);
             for (index, value) in values.iter().enumerate() {
                 let mut value = value.clone();
-                let copied = inherit(&mut value, &order);
+                let copied = inherit(&mut value, &order, &catalog.config.surfaces);
                 let value = &value;
                 let id = value
                     .get("id")
@@ -309,6 +307,7 @@ impl Catalog {
                     }
                 }
                 validation::check_entry(&entry, &mut report);
+                validation::apply_scope(&mut entry, &catalog.config, &mut report);
                 let id = &entry.id;
                 let detail_platforms = entry.details.iter().flat_map(|d| {
                     d.platforms
@@ -379,6 +378,14 @@ impl Catalog {
         catalog.load_tracker(&mut report);
         report.sort();
         Ok((catalog, report))
+    }
+
+    /// The platform an entry follows: its `lead`, or the report baseline.
+    pub fn lead<'a>(&'a self, entry: &'a Entry) -> &'a str {
+        entry
+            .lead
+            .as_deref()
+            .unwrap_or(&self.config.report.baseline)
     }
 
     pub fn entry(&self, id: &str) -> Result<&Entry> {
@@ -949,62 +956,154 @@ fn inheritance_order(config: &Config) -> Vec<(String, String)> {
 
 /// Fill inherited platform records in a raw entry. A missing child record is copied whole
 /// from its parent; a present one is merged over the parent's (child keys win, and a key
-/// set to `null` removes the parent's value).
+/// set to `null` removes the parent's value). When the child's status differs, the parent's
+/// verification, gap, blockers and stale bookkeeping are not inherited. Surface records are
+/// inherited only for surfaces that list the child platform, and merge per surface. A child
+/// outside the entry's `applies_to` inherits nothing.
 /// Returns the whole copies as (detail index, platform).
 fn inherit(
     entry: &mut serde_json::Value,
     order: &[(String, String)],
+    surfaces: &BTreeMap<String, SurfaceConfig>,
 ) -> Vec<(Option<usize>, String)> {
+    use serde_json::{Map, Value};
+    /// Fields that describe the parent's own status, not the child's.
+    const STATUS_BOUND: &[&str] = &[
+        "verification",
+        "gap",
+        "blocked_by",
+        "previous_status",
+        "since_commit",
+        "since_date",
+    ];
+    fn merge(own: &mut Map<String, Value>, base: &Map<String, Value>) {
+        let own_status = own.get("status").cloned();
+        let differs = own_status.is_some() && own_status.as_ref() != base.get("status");
+        for (key, value) in base {
+            if differs && STATUS_BOUND.contains(&key.as_str()) {
+                continue;
+            }
+            if key == "surfaces" {
+                continue; // merged per surface by the caller
+            }
+            own.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    /// The parent's surface records the child may have.
+    fn surface_base(
+        base: &Map<String, Value>,
+        child: &str,
+        surfaces: &BTreeMap<String, SurfaceConfig>,
+    ) -> Option<Map<String, Value>> {
+        let records = base.get("surfaces")?.as_object()?;
+        let kept: Map<String, Value> = records
+            .iter()
+            .filter(|(id, _)| {
+                // Undeclared IDs pass through so validation can report them on the parent.
+                surfaces
+                    .get(*id)
+                    .is_none_or(|s| s.platforms.iter().any(|p| p == child))
+            })
+            .map(|(id, v)| (id.clone(), v.clone()))
+            .collect();
+        (!kept.is_empty()).then_some(kept)
+    }
     fn apply(
-        platforms: Option<&mut serde_json::Value>,
+        platforms: Option<&mut Value>,
         order: &[(String, String)],
+        scope: Option<&BTreeSet<String>>,
+        surfaces: &BTreeMap<String, SurfaceConfig>,
         copied: &mut Vec<String>,
     ) {
-        let Some(map) = platforms.and_then(serde_json::Value::as_object_mut) else {
+        let Some(map) = platforms.and_then(Value::as_object_mut) else {
             return;
         };
         for (child, parent) in order {
-            let Some(base) = map
-                .get(parent)
-                .and_then(serde_json::Value::as_object)
-                .cloned()
-            else {
+            if scope.is_some_and(|s| !s.contains(child)) {
+                continue;
+            }
+            let base = map.get(parent).and_then(Value::as_object).cloned();
+            let base_surfaces = base
+                .as_ref()
+                .and_then(|base| surface_base(base, child, surfaces));
+            if !map.contains_key(child) {
+                let Some(mut record) = base else {
+                    continue;
+                };
+                record.remove("surfaces");
+                if let Some(kept) = base_surfaces {
+                    record.insert("surfaces".into(), Value::Object(kept));
+                }
+                map.insert(child.clone(), Value::Object(record));
+                copied.push(child.clone());
+                continue;
+            }
+            let Some(own) = map.get_mut(child).and_then(Value::as_object_mut) else {
                 continue;
             };
-            if !map.contains_key(child) {
-                map.insert(child.clone(), serde_json::Value::Object(base));
-                copied.push(child.clone());
-            } else if let Some(own) = map
-                .get_mut(child)
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                // A different status makes the parent's verification and gap irrelevant.
-                let own_status = own.get("status").cloned();
-                let differs = own_status.is_some() && own_status.as_ref() != base.get("status");
-                for (key, value) in base {
-                    if differs && matches!(key.as_str(), "verification" | "gap" | "blocked_by") {
-                        continue;
-                    }
-                    own.entry(key).or_insert(value);
-                }
-                // An explicit null unsets a parent key.
-                own.retain(|_, value| !value.is_null());
+            if let Some(base) = base {
+                merge(own, &base);
             }
+            if let Some(kept) = base_surfaces {
+                let target = own
+                    .entry("surfaces")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Some(target) = target.as_object_mut() {
+                    for (id, parent_record) in kept {
+                        match target.get_mut(&id) {
+                            None => {
+                                target.insert(id, parent_record);
+                            }
+                            Some(Value::Object(own_record)) => {
+                                if let Value::Object(parent_record) = &parent_record {
+                                    merge(own_record, parent_record);
+                                }
+                            }
+                            Some(_) => {} // null: this surface is not inherited
+                        }
+                    }
+                }
+            }
+            // Explicit nulls unset surfaces or their fields, including flavour-only surfaces.
+            if let Some(Value::Object(target)) = own.get_mut("surfaces") {
+                target.retain(|_, v| !v.is_null());
+                for record in target.values_mut().filter_map(Value::as_object_mut) {
+                    record.retain(|_, v| !v.is_null());
+                }
+            }
+            // An explicit null unsets a parent key.
+            own.retain(|_, value| !value.is_null());
         }
     }
     let mut out = Vec::new();
     if order.is_empty() {
         return out;
     }
+    let scope: Option<BTreeSet<String>> =
+        entry.get("applies_to").and_then(Value::as_array).map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
     let mut copied = Vec::new();
-    apply(entry.get_mut("platforms"), order, &mut copied);
+    apply(
+        entry.get_mut("platforms"),
+        order,
+        scope.as_ref(),
+        surfaces,
+        &mut copied,
+    );
     out.extend(copied.drain(..).map(|p| (None, p)));
-    if let Some(details) = entry
-        .get_mut("details")
-        .and_then(serde_json::Value::as_array_mut)
-    {
+    if let Some(details) = entry.get_mut("details").and_then(Value::as_array_mut) {
         for (index, detail) in details.iter_mut().enumerate() {
-            apply(detail.get_mut("platforms"), order, &mut copied);
+            apply(
+                detail.get_mut("platforms"),
+                order,
+                scope.as_ref(),
+                surfaces,
+                &mut copied,
+            );
             out.extend(copied.drain(..).map(|p| (Some(index), p)));
         }
     }
@@ -1018,6 +1117,12 @@ fn safe_relative(path: &str, allow_dot: bool) -> bool {
         && Path::new(path)
             .components()
             .all(|c| matches!(c, Component::Normal(_)) || (allow_dot && c == Component::CurDir))
+}
+fn is_area_yaml(path: &Path, nested: bool) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("yaml" | "yml")
+    ) && (nested || path.file_name().and_then(|s| s.to_str()) != Some("tokens.yaml"))
 }
 fn safe_area(area: &str) -> bool {
     !area.is_empty()
