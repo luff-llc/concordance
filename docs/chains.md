@@ -128,5 +128,5 @@ tree. It builds the unmodified copy and checks the baseline, replaces exactly
 one occurrence in the named file, rebuilds, and runs the selected chain. Paths
 are relative to the repository root. FILE and OLD cannot contain colons.
 A failing baseline or broken build is an error. A caught fault exits 0 and a
-surviving fault exits 1. The temporary copy is removed on return. On the studio
+surviving fault exits 1. Each copy has its own Cargo output directory so compiled tests resolve their fixture paths in that copy. Both directories are removed on return. On the studio
 Mac run mutation inside the usual Concordance Pressroom lane.

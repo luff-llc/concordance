@@ -73,28 +73,32 @@ pub fn mutate(catalog: &Path, id: &str, replace: &str) -> Result<bool> {
     if src.matches(old).count() != 1 {
         return Err("OLD must occur exactly once".into());
     }
-    if !probe(&build(&temp.0)?, &copied, id)? {
+    // Cargo embeds the manifest path in test binaries. Each source copy needs its
+    // own build directory, including when the caller supplies a shared lane.
+    let base = match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) => std::path::absolute(dir)?,
+        None => temp.0.clone(),
+    };
+    let target = Temp::under(&base)?;
+    if !probe(&build(&temp.0, &target.0)?, &copied, id)? {
         return Err("baseline chain failed".into());
     }
     fs::write(path, src.replacen(old, new, 1))?;
-    let caught = !probe(&build(&temp.0)?, &copied, id)?;
+    let caught = !probe(&build(&temp.0, &target.0)?, &copied, id)?;
     println!("{}", if caught { "caught" } else { "survived" });
     Ok(caught)
 }
 
-fn build(root: &Path) -> Result<PathBuf> {
+fn build(root: &Path, target: &Path) -> Result<PathBuf> {
     let build = Command::new("cargo")
         .args([
             "build",
             "--locked",
-            "--config",
-            r#"profile.chain-mutant.inherits="dev""#,
-            "--profile",
-            "chain-mutant",
             "--bin",
             "concordance",
             "--message-format=json-render-diagnostics",
         ])
+        .env("CARGO_TARGET_DIR", target)
         .current_dir(root)
         .output()?;
     if !build.status.success() {

@@ -327,10 +327,14 @@ pub fn coverage(c: &Catalog) -> Result<String> {
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Result<Self> {
+        Self::under(&std::env::temp_dir())
+    }
+    fn under(parent: &Path) -> Result<Self> {
+        fs::create_dir_all(parent)?;
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
         loop {
-            let p = std::env::temp_dir().join(format!(
+            let p = parent.join(format!(
                 "concordance-chain-{}-{}",
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)
