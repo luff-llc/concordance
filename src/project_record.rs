@@ -317,7 +317,7 @@ pub fn parse(text: &str) -> Result<Record, Problems> {
     let text = &record_scalars(text).map_err(|e| vec![e])?;
     let yaml: serde_yaml::Value =
         serde_yaml::from_str(text).map_err(|e| vec![format!("YAML: {e}")])?;
-    if let Some(key) = non_string_key(&yaml) {
+    if let Some(key) = schema::non_string_key(&yaml) {
         return Err(vec![format!("YAML: mapping key {key:?} is not a string")]);
     }
     let mut value = serde_json::to_value(yaml).map_err(|e| vec![format!("YAML: {e}")])?;
@@ -709,21 +709,6 @@ fn schema_check<T: Serialize>(record: &T, kind: &str, problems: &mut Problems) {
     {
         Ok(errors) => problems.extend(errors.into_iter().map(|e| format!("{kind}: {e}"))),
         Err(e) => problems.push(format!("{kind}: schema: {e}")),
-    }
-}
-
-fn non_string_key(value: &serde_yaml::Value) -> Option<serde_yaml::Value> {
-    match value {
-        serde_yaml::Value::Mapping(map) => map.iter().find_map(|(k, v)| {
-            if k.is_string() {
-                non_string_key(v)
-            } else {
-                Some(k.clone())
-            }
-        }),
-        serde_yaml::Value::Sequence(items) => items.iter().find_map(non_string_key),
-        serde_yaml::Value::Tagged(tagged) => non_string_key(&tagged.value),
-        _ => None,
     }
 }
 

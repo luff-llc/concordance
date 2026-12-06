@@ -594,7 +594,8 @@ impl Catalog {
         };
         Ok(self.report_with(&context)?
             + &self.evidence_roots_section(options)?
-            + &self.baseline_drift_section(options)?)
+            + &self.baseline_drift_section(options)?
+            + &crate::chains::coverage(self)?)
     }
 }
 

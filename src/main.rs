@@ -17,7 +17,26 @@ struct Cli {
     command: Command,
 }
 #[derive(Subcommand)]
+enum ChainCommand {
+    List {
+        catalog: PathBuf,
+    },
+    Run(concordance::chains::runner::Options),
+    Mutate {
+        catalog: PathBuf,
+        #[arg(long)]
+        chain: String,
+        #[arg(long)]
+        replace: String,
+    },
+}
+#[derive(Subcommand)]
 enum Command {
+    /// List, run or mutation-check interaction chains.
+    Chain {
+        #[command(subcommand)]
+        command: ChainCommand,
+    },
     /// Validate schema, IDs, dependency DAG, retirement records and evidence files.
     Validate {
         dir: PathBuf,
@@ -769,6 +788,30 @@ impl From<Native> for Language {
 }
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Command::Chain { command } => {
+            let result: Result<bool> = (|| match command {
+                ChainCommand::List { catalog } => {
+                    for chain in Catalog::load(catalog)?.chains {
+                        println!("{}  {}", chain.id, chain.proves.join(", "));
+                    }
+                    Ok(true)
+                }
+                ChainCommand::Run(options) => concordance::chains::runner::run(options),
+                ChainCommand::Mutate {
+                    catalog,
+                    chain,
+                    replace,
+                } => concordance::chains::mutation::mutate(&catalog, &chain, &replace),
+            })();
+            match result {
+                Ok(true) => {}
+                Ok(false) => std::process::exit(1),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(2)
+                }
+            }
+        }
         Command::Rollout {
             catalogs,
             platforms,

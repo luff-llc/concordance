@@ -1,0 +1,227 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Concordance interaction chains",
+  "type": "array",
+  "items": {
+    "$ref": "#/$defs/chain"
+  },
+  "minItems": 1,
+  "$defs": {
+    "text": {
+      "type": "object",
+      "properties": {
+        "contains": {
+          "type": "string"
+        },
+        "not_contains": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "file": {
+      "type": "object",
+      "properties": {
+        "exists": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\{[a-zA-Z_][a-zA-Z_0-9]*\\}$"
+            }
+          ]
+        },
+        "contains": {
+          "type": "string"
+        },
+        "json": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "expect": {
+      "type": "object",
+      "properties": {
+        "exit": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            },
+            {
+              "type": "string",
+              "pattern": "^\\{[a-zA-Z_][a-zA-Z_0-9]*\\}$"
+            }
+          ]
+        },
+        "ok": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\{[a-zA-Z_][a-zA-Z_0-9]*\\}$"
+            }
+          ]
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\{[a-zA-Z_][a-zA-Z_0-9]*\\}$"
+            }
+          ]
+        },
+        "result": true,
+        "result_file": {
+          "type": "string"
+        },
+        "json": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "stdout": {
+          "$ref": "#/$defs/text"
+        },
+        "stderr": {
+          "$ref": "#/$defs/text"
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/file"
+          }
+        },
+        "unchanged": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "step": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "keep": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "expect": {
+              "$ref": "#/$defs/expect"
+            },
+            "do": {
+              "type": "string"
+            },
+            "with": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "do"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "keep": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "expect": {
+              "$ref": "#/$defs/expect"
+            },
+            "run": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "run"
+          ]
+        }
+      ]
+    },
+    "given": {
+      "type": "object",
+      "properties": {
+        "git": {
+          "type": "object",
+          "properties": {
+            "date": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "date"
+          ]
+        },
+        "fixture": {
+          "type": "string"
+        },
+        "clock": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "chain": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*(\\.[a-z0-9][a-z0-9-]*)*$"
+        },
+        "proves": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "given": {
+          "$ref": "#/$defs/given"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "proves",
+        "steps"
+      ]
+    }
+  }
+}

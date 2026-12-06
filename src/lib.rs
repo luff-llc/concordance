@@ -1,4 +1,5 @@
 //! Product behavior catalogs shared by native implementations and their tests.
+pub mod chains;
 mod continuous;
 pub mod controls;
 mod drift;
@@ -85,6 +86,7 @@ pub struct Catalog {
     pub area_files: BTreeMap<String, String>,
     /// Optional releases and issues from `tracker/`; empty when absent.
     pub tracker: Tracker,
+    pub chains: Vec<chains::Chain>,
 }
 
 impl Catalog {
@@ -219,6 +221,7 @@ impl Catalog {
             area_files: BTreeMap::new(),
             directory,
             tracker: Tracker::default(),
+            chains: Vec::new(),
         };
         let mut empty_areas = Vec::new();
         for file in files {
@@ -375,6 +378,10 @@ impl Catalog {
             }
         }
         catalog.validate_retired(&mut report)?;
+        match chains::load(&catalog) {
+            Ok(chains) => catalog.chains = chains,
+            Err(error) => report.error("chains", "", "", "chains", &error.to_string()),
+        }
         catalog.check_work_state(&mut report);
         catalog.check_surfaces(&mut report);
         catalog.load_tracker(&mut report);
