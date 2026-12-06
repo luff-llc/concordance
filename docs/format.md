@@ -885,3 +885,12 @@ created, unchanged, and preserved counts; differing existing paths go to stderr.
 Review changed acceptance manually or generate into a fresh directory and compare.
 Removed entries do not delete existing tests. Generated native tests require the
 app's normal Compose/JUnit or XCTest dependencies and test runner configuration.
+
+## Interaction chains
+
+A YAML file directly under `chains/` contains a sequence of named workflows. Each
+chain declares the entry IDs it proves, optional initial state, and ordered steps.
+`validate` checks the bundled schema, control references and variable scope.
+The parity report lists the proving chains for each entry in its target scope.
+See the [chain reference and worked examples](chains.md) and the
+[machine-readable schema](../schema/chains.schema.json).

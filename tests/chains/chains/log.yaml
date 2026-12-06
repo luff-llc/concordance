@@ -1,0 +1,16 @@
+- id: log.reject-references
+  proves: [cli.log]
+  given:
+    fixture: fixtures/log
+    git: {date: "2026-11-01T00:00:00Z"}
+  steps:
+    - run: [log, report, bug, X, --entry, nope.entry]
+      expect: {exit: 1, stderr: {contains: unknown entry}, unchanged: [spec/app/tracker/log.jsonl]}
+    - run: [log, report, bug, X, --platform, web]
+      expect: {exit: 1, stderr: {contains: unconfigured platform}, unchanged: [spec/app/tracker/log.jsonl]}
+    - run: [log, fixed, bug.unknown, --commit, abc]
+      expect: {exit: 1, stderr: {contains: not an issue}, unchanged: [spec/app/tracker/log.jsonl]}
+    - run: [log, verified, bug.home-blank, --evidence, x]
+      expect: {exit: 1, stderr: {contains: "--by"}, unchanged: [spec/app/tracker/log.jsonl]}
+    - run: [log, --at, yesterday, reopened, bug.home-blank, --reason, r]
+      expect: {exit: 1, stderr: {contains: "--at"}, unchanged: [spec/app/tracker/log.jsonl]}
