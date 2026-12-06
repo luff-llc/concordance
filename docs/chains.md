@@ -113,7 +113,7 @@ copy with one fault. The original Rust test ran against that same edited copy.
 | Original Rust test | Rust lines | Chain ID | YAML lines | Fault caught by both |
 | --- | ---: | --- | ---: | --- |
 | `init_dry_run_plans_without_writing` | 9 | `init.preview` | 6 | Yes — dropped Android detection |
-| `init_skips_build_and_dependency_folders` | 13 | `init.ignore-generated` | 8 | Yes — reported Android as web |
+| `init_skips_build_and_dependency_folders` | 13 | `init.ignore-generated` | 8 | Yes — scanned node_modules and detected a spurious web platform |
 | `inventory_markdown_and_json` | 25 | `inventory.formats` | 11 | Yes — zeroed the cited-file count |
 | `guide_prints_the_kit` | 5 | `guide.kit` | 6 | Yes — changed the guide's Layout heading |
 | `report_rejects_unknown_references` | 23 | `log.reject-references` | 16 | Yes — removed the unknown-issue diagnostic |
