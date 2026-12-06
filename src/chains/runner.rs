@@ -33,8 +33,30 @@ pub struct Options {
     format: Format,
     #[arg(long)]
     out: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, requires = "by")]
     record: Option<PathBuf>,
+    #[command(flatten)]
+    pub(super) who: Attribution,
+}
+/// Who ran the chains, written into a `--record` check.
+#[derive(Args, Default)]
+pub(super) struct Attribution {
+    /// The member or agent that ran the chains (the record's author id). Required with --record.
+    #[arg(long)]
+    pub by: Option<String>,
+    /// human, agent or automation.
+    #[arg(long, default_value = "agent", value_parser = ["human", "agent", "automation"])]
+    pub by_kind: String,
+    /// Who the work is for and accountable to (default: --by).
+    #[arg(long)]
+    pub principal: Option<String>,
+    #[arg(long, default_value = "unknown")]
+    pub model: String,
+    #[arg(long, default_value = "unknown")]
+    pub harness: String,
+    /// Account the record is published under.
+    #[arg(long, default_value = "unknown")]
+    pub account: String,
 }
 #[derive(Serialize)]
 pub(super) struct Row {
@@ -45,6 +67,8 @@ pub(super) struct Row {
 }
 #[derive(Serialize)]
 pub(super) struct Run {
+    #[serde(skip)]
+    pub transport_error: bool,
     pub chain: String,
     pub transport: String,
     pub file: PathBuf,
@@ -203,7 +227,7 @@ fn run_command(args: &mut Vec<String>, cwd: &Path, clock: Option<&str>) -> Resul
             clock,
         ),
         None,
-        false,
+        None,
     )?;
     // Track writes its JSON document to a file. Read the destination reported by the successful command.
     if obs.ok
@@ -226,6 +250,7 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
     let mut mcp = None;
     let mut rows = Vec::new();
     let mut stopped = false;
+    let mut transport_error = false;
     for (i, s) in chain.steps.iter().enumerate() {
         let mut invocation = s
             .action
@@ -254,46 +279,62 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
                 Ok((n, b))
             })
             .collect::<Result<_>>()?;
-        let a = if let Some(run) = &s.run {
-            let mut args: Vec<String> = run
-                .iter()
-                .map(|word| substitute(&json!(word), &vars).map(|v| plain(&v)))
-                .collect::<Result<_>>()?;
-            invocation = json!(args);
-            run_command(&mut args, cwd, clock)?
-        } else {
-            let id = s.action.as_ref().ok_or("missing action")?;
-            let control = catalog.entries[id]
-                .control
-                .as_ref()
-                .ok_or("missing control")?;
-            let fields: Map<Value> = serde_json::from_value(substitute(&json!(s.fields), &vars)?)?;
-            let params = transport::parameters(control, &fields);
-            if via == "cli" {
-                let exe = o.cli.as_deref().ok_or("do requires --cli")?;
-                let mut args = o.cli_arg.clone();
-                args.extend(transport::argv(control, &fields)?);
-                invocation =
-                    json!({"exe":exe,"argv":args,"stdin":control.stdin.as_ref().map(|_|&params)});
-                transport::cli(
-                    command(exe, &args, cwd, clock),
-                    control.stdin.as_ref().map(|_| &params),
-                    true,
-                )?
+        let observed = (|| -> Result<Observation> {
+            Ok(if let Some(run) = &s.run {
+                let mut args: Vec<String> = run
+                    .iter()
+                    .map(|word| substitute(&json!(word), &vars).map(|v| plain(&v)))
+                    .collect::<Result<_>>()?;
+                invocation = json!(args);
+                run_command(&mut args, cwd, clock)?
             } else {
-                let name = control.tool.as_deref().ok_or("missing MCP tool")?;
-                invocation = json!({"tool":name,"arguments":params});
-                if mcp.is_none() {
-                    mcp = Some(Mcp::open(command(
-                        o.mcp.as_deref().ok_or("do requires --mcp")?,
-                        &o.mcp_arg,
-                        cwd,
-                        clock,
-                    ))?)
+                let id = s.action.as_ref().ok_or("missing action")?;
+                let control = catalog.entries[id]
+                    .control
+                    .as_ref()
+                    .ok_or("missing control")?;
+                let fields: Map<Value> =
+                    serde_json::from_value(substitute(&json!(s.fields), &vars)?)?;
+                let params = transport::parameters(control, &fields);
+                if via == "cli" {
+                    let exe = o.cli.as_deref().ok_or("do requires --cli")?;
+                    let mut args = o.cli_arg.clone();
+                    args.extend(transport::argv(control, &fields)?);
+                    invocation = json!({"exe":exe,"argv":args,"stdin":control.stdin.as_ref().map(|_|&params)});
+                    transport::cli(
+                        command(exe, &args, cwd, clock),
+                        control.stdin.as_ref().map(|_| &params),
+                        control.refusal.as_ref().map(|r| r.exit.as_slice()),
+                    )?
+                } else {
+                    let name = control.tool.as_deref().ok_or("missing MCP tool")?;
+                    invocation = json!({"tool":name,"arguments":params});
+                    if mcp.is_none() {
+                        mcp = Some(Mcp::open(command(
+                            o.mcp.as_deref().ok_or("do requires --mcp")?,
+                            &o.mcp_arg,
+                            cwd,
+                            clock,
+                        ))?)
+                    }
+                    mcp.as_mut()
+                        .ok_or("missing MCP session")?
+                        .call(name, params)?
                 }
-                mcp.as_mut()
-                    .ok_or("missing MCP session")?
-                    .call(name, params)?
+            })
+        })();
+        let a = match observed {
+            Ok(a) => a,
+            Err(e) => {
+                rows.push(Row {
+                    step: i + 1,
+                    invocation,
+                    passed: Some(false),
+                    error: Some(format!("transport error: {e}")),
+                });
+                transport_error = true;
+                stopped = true;
+                continue;
             }
         };
         let outcome = (|| -> Result<()> {
@@ -326,6 +367,7 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
         stopped = !passed;
     }
     Ok(Run {
+        transport_error,
         chain: chain.id.clone(),
         transport: via.into(),
         steps: rows,
@@ -408,13 +450,20 @@ pub fn run(mut o: Options) -> Result<bool> {
             }
         }
     }
-    if let (Some(dest), Some(snap)) = (o.record, snapshot) {
-        super::record::write(&dest, snap, &runs)?
+    if let (Some(dest), Some(snap)) = (&o.record, snapshot) {
+        super::record::write(dest, snap, &runs, &o.who)?
     }
-    if let Some(dest) = o.out {
+    if let Some(dest) = &o.out {
         fs::write(dest, text)?
     } else {
         print!("{text}")
+    }
+    if let Some(r) = runs.iter().find(|r| r.transport_error) {
+        return Err(format!(
+            "{} [{}]: transport error; see the report",
+            r.chain, r.transport
+        )
+        .into());
     }
     Ok(runs
         .iter()

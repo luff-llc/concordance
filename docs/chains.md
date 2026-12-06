@@ -81,7 +81,7 @@ value is null.
 | Expectation | Observation |
 | --- | --- |
 | `exit` | Exact process exit code for a CLI invocation |
-| `ok`, `refused` | Success, or an application refusal from a control |
+| `ok`, `refused` | Success, or an application refusal from a control (see Refusals) |
 | `result` | Exact JSON value or text |
 | `json` | Map of result paths to expected values |
 | `files` | Map of relative paths to `exists`, `contains`, and/or `json` checks |
@@ -89,10 +89,22 @@ value is null.
 | `stdout`, `stderr` | `contains` and/or `not_contains` for plain CLI output |
 | `result_file` | Compare a JSON result to a fixture's .json file, or raw stdout to a text golden |
 
+### Refusals
+
+A refusal is the application saying no, not any failure. Over the CLI, a control
+declares the exit codes it refuses with, `refusal: {exit: [3]}`, and only those
+count: a crash, a signal or any other exit code fails a `refused: true` step.
+`validate` rejects a chain that expects `refused` from a CLI-bound control with no
+declared refusal, and `refused` on a `run` step (use `exit`). Over MCP, only a tool
+result with `isError: true` is a refusal; every JSON-RPC error, including invalid
+params, is a transport error. `runner.crash-is-not-refusal` proves both CLI cases.
+
 Steps expect success by default. A failed assertion stops the current chain and
 marks later steps as unrun. Other selected chains and transports run independently.
 Exit 0 means all passed, 1 means an assertion failed, and 2 signals a setup,
-definition or transport error. Repeat `--chain` to select several IDs.
+definition or transport error. A transport error (a tool that cannot start, an MCP
+timeout or JSON-RPC error) fails that step, stops its chain and lets the other chains
+run; the report and any record are still written, then the command exits 2. Repeat `--chain` to select several IDs.
 
 ## Testing the runner with chains
 
@@ -117,10 +129,15 @@ fresh directory and invoke the running binary there.
 
 ## Run evidence
 
-`--record FILE` writes a version 1 project check. Each chain and transport has a
+`--record FILE --by MEMBER` writes a version 1 project check. `--by` (required)
+is the author id, `--by-kind` is `agent` (default), `human` or `automation`,
+`--principal` defaults to `--by`, and `--model`, `--harness` and `--account`
+default to `unknown`. Each chain and transport has a
 unit with a journey step per declared step and the SHA-256 of the chain file as
 file evidence. The record names the catalog repository, its HEAD and clean/dirty
-state at the start, the runner's binary version and the outcomes. It uses the
+state at the start, the runner's binary version and SHA-256, and the outcomes. A
+dirty tree also records the SHA-256 of `git diff HEAD --binary` and the untracked
+files in `environment.notes`, so the record names the code that ran. It uses the
 claim ID `interaction-chains`. The record is unsigned and can be examined with
 the existing [project record tools](project-record.md).
 
@@ -142,6 +159,16 @@ copy with one fault. The original Rust test ran against that same edited copy.
 ```sh
 concordance chain mutate tests/chains --chain guide.kit \
   --replace 'src/adopt.rs:## Layout:## Other'
+```
+
+Options after `--` go to each `chain run`, so chains with `do` steps can be
+mutated. Relative paths resolve against the root of the copy, so a mutated tool
+script is the one that runs:
+
+```sh
+concordance chain mutate examples/controls --chain text.count-words \
+  --replace 'examples/controls/counter.py:sys.exit(3):sys.exit(1)' \
+  -- --cli ./examples/controls/counter.py
 ```
 
 Mutation copies tracked and non-ignored untracked files from the Git working

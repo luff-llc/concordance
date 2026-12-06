@@ -1,0 +1,20 @@
+- id: crash.act
+  title: Act or refuse
+  summary: Refuse with the declared exit code, crash, or die from a signal.
+  surfaces: [cli]
+  interactions: [{trigger: Submit a mode, result: "Refuse, crash or die"}]
+  control:
+    inputs:
+      - {name: mode, label: Mode, type: string, choices: [refuse, crash, signal]}
+    argv: [--, {input: mode}]
+    refusal: {exit: [3]}
+  states: [refused]
+  settings: []
+  data: {reads: [], writes: []}
+  copy: []
+  accessibility: {label: Act or refuse, identifier: crash.act, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: A crash, when: A chain expects a refusal, then: The step fails}]

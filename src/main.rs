@@ -21,13 +21,18 @@ enum ChainCommand {
     List {
         catalog: PathBuf,
     },
-    Run(concordance::chains::runner::Options),
+    Run(Box<concordance::chains::runner::Options>),
     Mutate {
         catalog: PathBuf,
         #[arg(long)]
         chain: String,
         #[arg(long)]
         replace: String,
+        /// Options passed to each `chain run`, after `--` (for example `-- --cli ./tool.py`).
+        /// Relative paths resolve against the repository root of the copy, so a mutated
+        /// tool script is the one that runs.
+        #[arg(last = true)]
+        run_args: Vec<String>,
     },
 }
 #[derive(Subcommand)]
@@ -796,12 +801,13 @@ fn run(cli: Cli) -> Result<()> {
                     }
                     Ok(true)
                 }
-                ChainCommand::Run(options) => concordance::chains::runner::run(options),
+                ChainCommand::Run(options) => concordance::chains::runner::run(*options),
                 ChainCommand::Mutate {
                     catalog,
                     chain,
                     replace,
-                } => concordance::chains::mutation::mutate(&catalog, &chain, &replace),
+                    run_args,
+                } => concordance::chains::mutation::mutate(&catalog, &chain, &replace, &run_args),
             })();
             match result {
                 Ok(true) => {}

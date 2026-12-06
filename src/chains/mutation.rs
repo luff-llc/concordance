@@ -1,11 +1,13 @@
 //! Rebuild one edited copy and compare it to a passing baseline.
 use super::*;
 use std::process::Command;
-fn probe(exe: &Path, catalog: &Path, id: &str) -> Result<bool> {
+fn probe(exe: &Path, root: &Path, catalog: &Path, id: &str, extra: &[String]) -> Result<bool> {
     let output = Command::new(exe)
         .args(["chain", "run"])
         .arg(catalog)
         .args(["--chain", id, "--format", "json"])
+        .args(extra)
+        .current_dir(root)
         .output()?;
     if !matches!(output.status.code(), Some(0 | 1)) {
         return Err(format!(
@@ -28,7 +30,7 @@ fn probe(exe: &Path, catalog: &Path, id: &str) -> Result<bool> {
     }
     Ok(output.status.success())
 }
-pub fn mutate(catalog: &Path, id: &str, replace: &str) -> Result<bool> {
+pub fn mutate(catalog: &Path, id: &str, replace: &str, extra: &[String]) -> Result<bool> {
     let mut parts = replace.splitn(3, ':');
     let filename = parts.next().ok_or("expected FILE:OLD:NEW")?;
     let old = parts
@@ -80,11 +82,11 @@ pub fn mutate(catalog: &Path, id: &str, replace: &str) -> Result<bool> {
         None => temp.0.clone(),
     };
     let target = Temp::under(&base)?;
-    if !probe(&build(&temp.0, &target.0)?, &copied, id)? {
+    if !probe(&build(&temp.0, &target.0)?, &temp.0, &copied, id, extra)? {
         return Err("baseline chain failed".into());
     }
     fs::write(path, src.replacen(old, new, 1))?;
-    let caught = !probe(&build(&temp.0, &target.0)?, &copied, id)?;
+    let caught = !probe(&build(&temp.0, &target.0)?, &temp.0, &copied, id, extra)?;
     println!("{}", if caught { "caught" } else { "survived" });
     Ok(caught)
 }

@@ -53,3 +53,25 @@
           "$[0].steps[0].passed": true
           "$[0].steps[1].invocation": [entry, ., fixture.entry, --format, json]
           "$[0].steps[1].passed": true
+
+- id: runner.refusal-declared
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, crash, --chain, crash.declared, --cli, ./crash/act.py, --format, json]
+      expect: {exit: 0, json: {"$[0].steps[0].passed": true}}
+
+- id: runner.crash-is-not-refusal
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, crash, --chain, crash.crashed, --chain, crash.signal, --cli, ./crash/act.py, --format, json]
+      expect:
+        exit: 1
+        json:
+          "$[0].chain": crash.crashed
+          "$[0].steps[0].passed": false
+          "$[0].steps[0].error": "refused: expected true, actual false"
+          "$[1].chain": crash.signal
+          "$[1].steps[0].passed": false
+          "$[1].steps[0].error": "refused: expected true, actual false"

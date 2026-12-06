@@ -66,6 +66,13 @@
         "tool": {"$ref": "#/$defs/text"},
         "stdin": {"enum": ["arguments"]},
         "arguments": {"type": "object", "description": "JSON object with literal values and {$input: field} references."},
+        "refusal": {
+          "type": "object", "required": ["exit"], "additionalProperties": false,
+          "description": "Exit codes with which the CLI binding refuses. Any other failure is not a refusal.",
+          "properties": {
+            "exit": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 1, "maximum": 255}}
+          }
+        },
         "requires": {
           "type": "array", "minItems": 1, "uniqueItems": true,
           "items": {

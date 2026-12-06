@@ -20,6 +20,16 @@ pub struct Control {
     pub stdin: Option<Stdin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<Grant>,
+    /// How the CLI binding says no. Only these exit codes count as a refusal; any
+    /// other failure (a crash, a signal, an undeclared code) is a failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<Refusal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Refusal {
+    pub exit: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +94,7 @@ impl Control {
         self.arguments.is_some()
             || self.stdin.is_some()
             || !self.requires.is_empty()
+            || self.refusal.is_some()
             || self.inputs.iter().any(|field| !field.required)
             || self
                 .argv
@@ -105,6 +116,9 @@ impl Control {
         }
         if self.stdin.is_some() && self.argv.is_none() {
             error("stdin requires a CLI argument vector".into());
+        }
+        if self.refusal.is_some() && self.argv.is_none() {
+            error("refusal requires a CLI argument vector".into());
         }
         if let Some(template) = &self.arguments {
             if self.stdin.is_none() && self.tool.is_none() {
@@ -255,9 +269,10 @@ mod tests {
             write["arguments"]["expect"],
             json!({"$input": "state", "default": null})
         );
+        // The counter declares its refusal exit code, which a version 1 host cannot interpret.
         assert_eq!(
             manifest(&Catalog::load(root.join("examples/controls"))?)["version"],
-            1
+            2
         );
         Ok(())
     }

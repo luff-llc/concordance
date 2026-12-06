@@ -32,7 +32,13 @@ pub(super) fn command(exe: &str, args: &[String], cwd: &Path, clock: Option<&str
     }
     cmd
 }
-pub(super) fn cli(mut cmd: Command, input: Option<&Value>, control: bool) -> Result<Observation> {
+/// `refusal` is the control's declared refusal exit codes; `None` for plain commands.
+/// Only a declared code counts as a refusal, so a crash or signal is never one.
+pub(super) fn cli(
+    mut cmd: Command,
+    input: Option<&Value>,
+    refusal: Option<&[i32]>,
+) -> Result<Observation> {
     cmd.stdin(if input.is_some() {
         Stdio::piped()
     } else {
@@ -51,7 +57,11 @@ pub(super) fn cli(mut cmd: Command, input: Option<&Value>, control: bool) -> Res
         .unwrap_or_else(|_| Value::String(stdout.trim_end_matches('\n').into()));
     Ok(Observation {
         ok,
-        refused: control && !ok && output.status.code().is_some(),
+        refused: !ok
+            && output
+                .status
+                .code()
+                .is_some_and(|code| refusal.is_some_and(|codes| codes.contains(&code))),
         exit: output.status.code(),
         result,
         stdout,
@@ -167,12 +177,9 @@ impl Mcp {
             if msg["id"] != id {
                 return Err("unexpected JSON-RPC response id".into());
             }
+            // A JSON-RPC error (including invalid params) is a transport failure, never a
+            // refusal: only a tool result with isError is the application saying no.
             if let Some(err) = msg.get("error") {
-                if method == "tools/call" && err["code"] == -32602 {
-                    return Ok(
-                        json!({"isError":true,"content":[{"type":"text","text":err["message"]}]}),
-                    );
-                }
                 return Err(format!("MCP {method}: {err}").into());
             }
             return msg

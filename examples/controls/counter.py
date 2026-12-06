@@ -18,6 +18,10 @@ if __name__ == "__main__":
         server.tool()(count_text)
         server.run()
     elif len(sys.argv) == 4 and sys.argv[1] == "--":
-        print(count_text(*sys.argv[2:]))
+        try:
+            print(count_text(*sys.argv[2:]))
+        except ValueError as refusal:
+            print(refusal, file=sys.stderr)
+            sys.exit(3)
     else:
         sys.exit("Usage: counter.py -- TEXT UNIT | --mcp")

@@ -16,19 +16,52 @@ pub(super) struct Snapshot {
     commit: String,
     repo: String,
     clean: bool,
+    /// For a dirty tree: what differs from HEAD, so the record names the code that ran.
+    dirty: Option<String>,
 }
 pub(super) fn snapshot(dir: &Path) -> Result<Snapshot> {
     let root = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?);
     let repo =
         git(dir, &["remote", "get-url", "origin"]).unwrap_or_else(|_| root.display().to_string());
+    let clean = git(dir, &["status", "--porcelain", "--untracked-files=all"])?.is_empty();
+    let dirty = if clean {
+        None
+    } else {
+        let diff = Command::new("git")
+            .args(["diff", "HEAD", "--binary"])
+            .current_dir(&root)
+            .output()?;
+        if !diff.status.success() {
+            return Err("git diff HEAD failed".into());
+        }
+        let untracked = git(&root, &["ls-files", "--others", "--exclude-standard"])?;
+        let untracked: Vec<_> = untracked.lines().collect();
+        Some(format!(
+            "dirty worktree: git diff HEAD --binary sha256 {:x}; untracked files: {}",
+            Sha256::digest(&diff.stdout),
+            if untracked.is_empty() {
+                "none".to_owned()
+            } else {
+                untracked.join(", ")
+            }
+        ))
+    };
     Ok(Snapshot {
         commit: git(dir, &["rev-parse", "HEAD"])?,
-        clean: git(dir, &["status", "--porcelain", "--untracked-files=all"])?.is_empty(),
+        clean,
+        dirty,
         root,
         repo,
     })
 }
-pub(super) fn write(dest: &Path, s: Snapshot, runs: &[Run]) -> Result<()> {
+pub(super) fn write(
+    dest: &Path,
+    s: Snapshot,
+    runs: &[Run],
+    who: &super::runner::Attribution,
+) -> Result<()> {
+    let by = who.by.as_deref().ok_or("--record requires --by")?;
+    let exe = format!("{:x}", Sha256::digest(fs::read(std::env::current_exe()?)?));
     let date = crate::continuous::today();
     let mut units = Vec::new();
     for r in runs {
@@ -66,19 +99,25 @@ pub(super) fn write(dest: &Path, s: Snapshot, runs: &[Run]) -> Result<()> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let doc = json!({
+    let mut doc = json!({
         "record":"check","version":1,"id":format!("interaction-chains.{stamp}"),
         "claim":"interaction-chains","repository":s.repo,"commit":s.commit,"at":date.trim(),
         "attribution":{
-            "principal":"unknown","author":{"kind":"automation","id":"concordance"},
-            "harness":"concordance","model":"unknown","source":{"system":"local","account":"unknown"}
+            "principal":who.principal.as_deref().unwrap_or(by),
+            "author":{"kind":who.by_kind,"id":by},
+            "harness":who.harness,"model":who.model,
+            "source":{"system":"local","account":who.account}
         },
         "environment":{
             "os":std::env::consts::OS,"arch":std::env::consts::ARCH,"runner":"local",
-            "clean_worktree":s.clean,"tools":{"concordance":env!("CARGO_PKG_VERSION")}
+            "clean_worktree":s.clean,
+            "tools":{"concordance":env!("CARGO_PKG_VERSION"),"concordance-sha256":exe}
         },
         "units":units
     });
+    if let Some(notes) = s.dirty {
+        doc["environment"]["notes"] = json!(notes);
+    }
     let yaml = serde_yaml::to_string(&doc)?;
     crate::project_record::parse(&yaml).map_err(|e| e.join("\n"))?;
     fs::write(dest, yaml)?;

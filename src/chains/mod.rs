@@ -214,6 +214,15 @@ impl Chain {
                             return Err(format!("{id}: unknown input {key}").into());
                         }
                     }
+                    if s.expect.get("refused").is_some()
+                        && control.argv.is_some()
+                        && control.refusal.is_none()
+                    {
+                        return Err(format!(
+                            "{id}: expects refused, but the control declares no refusal exit codes"
+                        )
+                        .into());
+                    }
                     for field in control.inputs.iter().filter(|f| f.required) {
                         if !s.fields.contains_key(&field.name) {
                             return Err(
@@ -221,6 +230,9 @@ impl Chain {
                             );
                         }
                     }
+                }
+                (None, Some(_)) if s.expect.get("refused").is_some() => {
+                    return Err("refused applies only to do steps; use exit for run steps".into())
                 }
                 (None, Some(_)) => {}
                 _ => return Err("step requires one of do or run".into()),
