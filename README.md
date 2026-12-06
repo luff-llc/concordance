@@ -11,6 +11,10 @@ Project records state what holds at an exact commit (a claim) and what someone r
 against it (a check), in a portable YAML form any tool can write and verify.
 See [project records](docs/project-record.md).
 
+A catalog entry can also expose an executable control. `concordance controls`
+exports its form fields, CLI and MCP bindings, and declared access requirements. With `--serve`, a person can
+fill in the form and run the tool in a local browser. See [Interactive controls](docs/controls.md).
+
 A concordance is the index of every word in a book; the word also means agreement.
 This tool is both: a catalog of every feature and interaction in an app, and a check that
 each platform's native implementation agrees with it.

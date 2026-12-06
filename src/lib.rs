@@ -1,5 +1,6 @@
 //! Product behavior catalogs shared by native implementations and their tests.
 mod continuous;
+pub mod controls;
 mod drift;
 pub mod edit;
 mod rebase;
