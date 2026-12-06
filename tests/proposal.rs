@@ -17,49 +17,49 @@ impl Fixture {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&root).unwrap();
-        fs::create_dir(root.join("catalog")).unwrap();
+        fs::create_dir(&root).expect("test setup");
+        fs::create_dir(root.join("catalog")).expect("test setup");
         let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/verification-fixtures");
-        fs::write(root.join("catalog.toml"), "[platforms]\nweb='.'\nandroid='.'\nbrowser={root='.',inherits='web'}\n[report]\nbaseline='web'\ntarget='android'\n").unwrap();
-        for file in fs::read_dir(sample.join("native")).unwrap() {
-            let file = file.unwrap();
-            fs::copy(file.path(), root.join(file.file_name())).unwrap();
+        fs::write(root.join("catalog.toml"), "[platforms]\nweb='.'\nandroid='.'\nbrowser={root='.',inherits='web'}\n[report]\nbaseline='web'\ntarget='android'\n").expect("test setup");
+        for file in fs::read_dir(sample.join("native")).expect("test setup") {
+            let file = file.expect("test setup");
+            fs::copy(file.path(), root.join(file.file_name())).expect("test setup");
         }
         let text = fs::read_to_string(sample.join("catalog/reader.yaml"))
-            .unwrap()
+            .expect("test setup")
             .replace("    ios:", "    web:");
-        let mut doc: Value = serde_yaml::from_str(&text).unwrap();
+        let mut doc: Value = serde_yaml::from_str(&text).expect("test setup");
         fs::write(
             root.join("catalog/reader.yaml"),
-            render(&doc, Style::Json, "\n").unwrap(),
+            render(&doc, Style::Json, "\n").expect("test setup"),
         )
-        .unwrap();
+        .expect("test setup");
         doc[0]["id"] = Value::String("shelf.open-list".into());
         doc[0]["platforms"]
             .as_mapping_mut()
-            .unwrap()
+            .expect("test setup")
             .remove("android");
         fs::write(
             root.join("catalog/shelf.yaml"),
-            render(&doc, Style::Yaml, "\n").unwrap(),
+            render(&doc, Style::Yaml, "\n").expect("test setup"),
         )
-        .unwrap();
+        .expect("test setup");
         Self(root)
     }
 
     fn run(&self, edits: &str, extra: &[&str]) -> Output {
         let plan = self.0.join("proposal.toml");
-        fs::write(&plan, format!("version=1\n{edits}")).unwrap();
+        fs::write(&plan, format!("version=1\n{edits}")).expect("test setup");
         Command::new(env!("CARGO_BIN_EXE_concordance"))
             .arg("propose")
             .arg(&self.0)
             .arg(&plan)
             .args(extra)
             .output()
-            .unwrap()
+            .expect("test setup")
     }
     fn file(&self, name: &str) -> String {
-        fs::read_to_string(self.0.join("catalog").join(name)).unwrap()
+        fs::read_to_string(self.0.join("catalog").join(name)).expect("test setup")
     }
 }
 impl Drop for Fixture {
@@ -97,18 +97,18 @@ set={status="partial", gap="Needs a reader", source=["Reader.kt"]}
     );
     assert_eq!(before, fixture.file("reader.yaml"));
     assert_eq!(shelf, fixture.file("shelf.yaml"));
-    let diff = String::from_utf8(preview.stdout).unwrap();
+    let diff = String::from_utf8(preview.stdout).expect("test setup");
     assert_eq!(diff.matches("--- a/catalog/").count(), 2);
     assert!(!diff.contains("+      \"verification\""));
-    fs::write(fixture.0.join("proposal.patch"), diff).unwrap();
+    fs::write(fixture.0.join("proposal.patch"), diff).expect("test setup");
     assert!(Command::new("git")
         .args(["apply", "proposal.patch"])
         .current_dir(&fixture.0)
         .status()
-        .unwrap()
+        .expect("test setup")
         .success());
-    let previous: Value = serde_yaml::from_str(&before).unwrap();
-    let next: Value = serde_yaml::from_str(&fixture.file("reader.yaml")).unwrap();
+    let previous: Value = serde_yaml::from_str(&before).expect("test setup");
+    let next: Value = serde_yaml::from_str(&fixture.file("reader.yaml")).expect("test setup");
     for platform in ["android", "web"] {
         assert_eq!(
             previous[0]["platforms"][platform]["verification"],
@@ -172,7 +172,7 @@ fn invalid_later_edit_emits_no_partial_patch_and_keeps_files_intact() {
 fn commented_files_require_explicit_formatting_consent_only_for_actual_changes() {
     let fixture = Fixture::new();
     let commented = format!("# keep this comment\n{}", fixture.file("shelf.yaml"));
-    fs::write(fixture.0.join("catalog/shelf.yaml"), &commented).unwrap();
+    fs::write(fixture.0.join("catalog/shelf.yaml"), &commented).expect("test setup");
     let set = "[[edit]]\ntarget='shelf.open-list'\nplatform='web'\nset={notes='Updated'}";
     let no_op = fixture.run(&set.replace("notes='Updated'", "status='implemented'"), &[]);
     assert!(no_op.status.success() && no_op.stdout.is_empty());
@@ -189,24 +189,25 @@ fn commented_files_require_explicit_formatting_consent_only_for_actual_changes()
 fn proposal_can_update_detail_and_surface_tracking_without_replacing_the_parent_proof() {
     let fixture = Fixture::new();
     let cfg = fixture.0.join("catalog.toml");
-    let mut config = fs::read_to_string(&cfg).unwrap();
+    let mut config = fs::read_to_string(&cfg).expect("test setup");
     config.push_str("\n[surfaces.reader]\ntitle='Reader'\nplatforms=['android','web','browser']\n");
-    fs::write(cfg, config).unwrap();
-    let mut area: Value = serde_yaml::from_str(&fixture.file("reader.yaml")).unwrap();
+    fs::write(cfg, config).expect("test setup");
+    let mut area: Value = serde_yaml::from_str(&fixture.file("reader.yaml")).expect("test setup");
     area[0]["details"] = serde_yaml::from_str(
         "[{id: title-copy, kind: copy, spec: {text: Reader title, copy: {text: Open}}}]",
     )
-    .unwrap();
-    area[0]["surfaces"] = serde_yaml::from_str("[reader]").unwrap();
+    .expect("test setup");
+    area[0]["surfaces"] = serde_yaml::from_str("[reader]").expect("test setup");
     // A surface has its own review. Changing tracking on it must not remove that review.
     let reviewed = area[0]["platforms"]["android"].clone();
     area[0]["platforms"]["android"]["surfaces"] =
-        serde_yaml::to_value(std::collections::BTreeMap::from([("reader", reviewed)])).unwrap();
+        serde_yaml::to_value(std::collections::BTreeMap::from([("reader", reviewed)]))
+            .expect("test setup");
     fs::write(
         fixture.0.join("catalog/reader.yaml"),
-        render(&area, Style::Json, "\n").unwrap(),
+        render(&area, Style::Json, "\n").expect("test setup"),
     )
-    .unwrap();
+    .expect("test setup");
     let plan = "[[edit]]\ntarget='reader.open-book#title-copy'\nplatform='web'\nset={status='missing',gap='Write the title'}\n[[edit]]\ntarget='reader.open-book@reader'\nplatform='android'\nset={notes='Reviewed navigation'}";
     let preview = fixture.run(plan, &[]);
     assert!(
@@ -214,7 +215,7 @@ fn proposal_can_update_detail_and_surface_tracking_without_replacing_the_parent_
         "{}",
         String::from_utf8_lossy(&preview.stderr)
     );
-    let patch = String::from_utf8(preview.stdout).unwrap();
+    let patch = String::from_utf8(preview.stdout).expect("test setup");
     assert!(patch.contains("Write the title") && patch.contains("Reviewed navigation"));
     let altered = fixture.run(
         &plan.replace("notes='Reviewed navigation'", "status='partial'"),
