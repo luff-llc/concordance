@@ -1,0 +1,23 @@
+- id: fixture.pass
+  proves: [fixture.entry]
+  given: {fixture: ..}
+  steps:
+    - run: [entry, ., fixture.entry, --format, json]
+      expect: {json: {"$.id": fixture.entry}}
+
+- id: fixture.fail
+  proves: [fixture.entry]
+  given: {fixture: ..}
+  steps:
+    - run: [entry, ., fixture.entry, --format, json]
+      expect: {json: {"$.id": fixture.wrong}}
+    - run: [guide, .]
+
+- id: fixture.keep
+  proves: [fixture.entry]
+  given: {fixture: ..}
+  steps:
+    - run: [entry, ., fixture.entry, --format, json]
+      keep: {entry: "$.id"}
+    - run: [entry, ., "{entry}", --format, json]
+      expect: {json: {"$.id": "{entry}"}}

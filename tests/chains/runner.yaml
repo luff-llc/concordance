@@ -1,0 +1,55 @@
+- id: runner.list
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, list, .]
+      expect:
+        exit: 0
+        result: |-
+          fixture.pass  fixture.entry
+          fixture.fail  fixture.entry
+          fixture.keep  fixture.entry
+
+- id: runner.pass
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, ., --chain, fixture.pass, --format, json]
+      expect:
+        exit: 0
+        json: {"$[0].chain": fixture.pass, "$[0].steps[0].passed": true}
+
+- id: runner.fail
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, ., --chain, fixture.fail, --format, json]
+      expect:
+        exit: 1
+        json:
+          "$[0].chain": fixture.fail
+          "$[0].steps[0].step": 1
+          "$[0].steps[0].invocation": [entry, ., fixture.entry, --format, json]
+          "$[0].steps[0].passed": false
+          "$[0].steps[0].error": '$.id: expected "fixture.wrong", actual "fixture.entry"'
+          "$[0].steps[1].passed": null
+
+- id: runner.validate
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [validate, invalid]
+      expect: {exit: 1, stderr: {contains: "(fixture.invalid): unknown entry fixture.unknown"}}
+
+- id: runner.keep
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, ., --chain, fixture.keep, --format, json]
+      expect:
+        exit: 0
+        json:
+          "$[0].chain": fixture.keep
+          "$[0].steps[0].passed": true
+          "$[0].steps[1].invocation": [entry, ., fixture.entry, --format, json]
+          "$[0].steps[1].passed": true

@@ -193,7 +193,7 @@ impl Chain {
             return Err("given.git.date must be a UTC timestamp (YYYY-MM-DDTHH:MM:SSZ)".into());
         }
         if self.given.fixture.as_ref().is_some_and(|p| p.is_absolute()) {
-            return Err("given.fixture must be relative to chains/".into());
+            return Err("given.fixture must be relative to the chain file".into());
         }
         for id in &self.proves {
             if !c.entries.contains_key(id) {
@@ -256,21 +256,30 @@ impl Chain {
     }
 }
 pub(crate) fn load(c: &Catalog) -> Result<Vec<Chain>> {
+    let mut files = c
+        .config
+        .extra_chain_files
+        .iter()
+        .map(|name| relative(&c.directory, name))
+        .collect::<Result<Vec<_>>>()?;
     let dir = c.directory.join("chains");
-    if !dir.try_exists()? {
-        return Ok(vec![]);
+    if dir.try_exists()? {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("yaml" | "yml")
+            ) {
+                files.push(path);
+            }
+        }
     }
-    let mut files = fs::read_dir(dir)?
-        .map(|e| e.map(|x| x.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
     files.sort();
+    files.dedup();
     let mut chains = Vec::new();
     let mut ids = BTreeSet::new();
-    for file in files
-        .into_iter()
-        .filter(|p| matches!(p.extension().and_then(|s| s.to_str()), Some("yaml" | "yml")))
-    {
-        let bytes = fs::read(&file)?;
+    for file in files {
+        let bytes = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let yaml: serde_yaml::Value =
             serde_yaml::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
         if let Some(key) = crate::schema::non_string_key(&yaml) {

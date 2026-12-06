@@ -94,6 +94,27 @@ marks later steps as unrun. Other selected chains and transports run independent
 Exit 0 means all passed, 1 means an assertion failed, and 2 signals a setup,
 definition or transport error. Repeat `--chain` to select several IDs.
 
+## Testing the runner with chains
+
+The only Rust bootstrap for the chain runner is `concordance_journeys_pass` in
+`tests/interaction_chains.rs`. It runs `concordance chain run tests/chains` and
+checks the exit status. The runner's behavioral assertions live in chains.
+
+The suite's `catalog.toml` adds `extra_chain_files = ["runner.yaml"]` to the
+usual direct children of `chains/`. These paths are relative to the catalog.
+Both validation and execution use this list and the same nonrecursive discovery.
+The five chains in `tests/chains/runner.yaml` copy `fixtures/runner/` into a
+fresh directory and invoke the running binary there.
+
+- `runner.list` checks the complete text listing of the three runnable fixture chains.
+- `runner.pass` checks exit 0 and the passing step in the JSON report.
+- `runner.fail` checks exit 1, the failed invocation, its expectation error and the unrun next step.
+- `runner.validate` checks the diagnostic naming the invalid chain and the unknown entry.
+  The invalid chain has its own catalog under `fixtures/runner/invalid/` because a
+  catalog validates every chain before applying a `--chain` filter.
+- `runner.keep` checks the resolved argv in the JSON report after a fixture step
+  keeps an entry ID and uses it in a second invocation.
+
 ## Run evidence
 
 `--record FILE` writes a version 1 project check. Each chain and transport has a
@@ -130,3 +151,23 @@ are relative to the repository root. FILE and OLD cannot contain colons.
 A failing baseline or broken build is an error. A caught fault exits 0 and a
 surviving fault exits 1. Each copy has its own Cargo output directory so compiled tests resolve their fixture paths in that copy. Both directories are removed on return. On the studio
 Mac run mutation inside the usual Concordance Pressroom lane.
+
+### A mutation of the runner itself
+
+From the repository root on the studio Mac, this command discards the result
+of each JSON path comparison in the copied runner:
+
+```sh
+pressroom run --lane concordance --toolchain rust-1.99.1 --holder codex-chains -- \
+  cargo run --quiet -- chain mutate tests/chains --chain runner.fail \
+  --replace 'src/chains/runner.rs:check(want, path(Some(actual), p)?, p)?:let _ = check(want, path(Some(actual), p)?, p);'
+```
+
+The baseline passed. The edited binary ran both layers. Its inner
+`fixture.fail` accepted the wrong entry ID and exited 0. The outer chain
+still checked the subprocess exit status, independently of JSON comparison.
+Mutation printed `caught` and exited 0. Its step diagnostic was:
+
+```text
+step 1 ["chain","run",".","--chain","fixture.fail","--format","json"]: "exit: expected 1, actual 0"
+```

@@ -544,6 +544,9 @@ pub struct Config {
     /// Relative to the directory containing catalog.toml; --repo overrides this.
     #[serde(default = "dot")]
     pub repo_root: String,
+    /// Additional chain files relative to the catalog directory.
+    #[serde(default)]
+    pub extra_chain_files: Vec<String>,
     pub platforms: BTreeMap<String, PlatformConfig>,
     /// Optional legacy prefix to strip before resolving a platform's evidence.
     #[serde(default)]
