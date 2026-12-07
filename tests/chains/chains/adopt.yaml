@@ -1,0 +1,34 @@
+- id: init.preview
+  proves: [cli.init]
+  given: {fixture: ../../adopt-fixtures}
+  steps:
+    - run: [init, --repo, repo, --app, fixture, --dry-run]
+      expect: {result_file: expected/init-dry-run.txt, files: {repo/spec: {exists: false}}}
+
+- id: init.ignore-generated
+  proves: [cli.init, cli.inventory]
+  given: {fixture: ../../adopt-fixtures}
+  steps:
+    - run: [init, --repo, repo, --app, fixture, --dry-run]
+      expect: {stdout: {not_contains: web}}
+    - run: [inventory, spec/fixture]
+      expect: {stdout: {not_contains: build.ignored}}
+
+- id: inventory.formats
+  proves: [cli.inventory]
+  given: {fixture: ../../adopt-fixtures}
+  steps:
+    - run: [inventory, spec/fixture]
+      expect: {result_file: expected/inventory.md}
+    - run: [inventory, spec/fixture, --platform, ios, --uncatalogued, --format, json]
+      keep: {platform: "$.platforms[0].platform"}
+      expect:
+        result_file: expected/inventory-ios-uncatalogued.json
+        json: {"$.platforms[platform={platform}].summary.files_cited": 1}
+
+- id: guide.kit
+  proves: [cli.guide]
+  given: {fixture: ../../adopt-fixtures}
+  steps:
+    - run: [guide, spec/fixture]
+      expect: {result_file: expected/guide.md}

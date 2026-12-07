@@ -1,0 +1,7 @@
+extra_chain_files = ["runner.yaml"]
+
+[platforms]
+local = "."
+[report]
+baseline = "local"
+target = "local"

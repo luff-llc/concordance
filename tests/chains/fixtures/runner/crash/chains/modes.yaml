@@ -1,0 +1,20 @@
+- id: crash.declared
+  proves: [crash.act]
+  steps:
+    - do: crash.act
+      with: {mode: refuse}
+      expect: {refused: true}
+
+- id: crash.crashed
+  proves: [crash.act]
+  steps:
+    - do: crash.act
+      with: {mode: crash}
+      expect: {refused: true}
+
+- id: crash.signal
+  proves: [crash.act]
+  steps:
+    - do: crash.act
+      with: {mode: signal}
+      expect: {refused: true}

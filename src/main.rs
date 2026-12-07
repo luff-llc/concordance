@@ -17,7 +17,31 @@ struct Cli {
     command: Command,
 }
 #[derive(Subcommand)]
+enum ChainCommand {
+    List {
+        catalog: PathBuf,
+    },
+    Run(Box<concordance::chains::runner::Options>),
+    Mutate {
+        catalog: PathBuf,
+        #[arg(long)]
+        chain: String,
+        #[arg(long)]
+        replace: String,
+        /// Options passed to each `chain run`, after `--` (for example `-- --cli ./tool.py`).
+        /// Relative paths resolve against the repository root of the copy, so a mutated
+        /// tool script is the one that runs.
+        #[arg(last = true)]
+        run_args: Vec<String>,
+    },
+}
+#[derive(Subcommand)]
 enum Command {
+    /// List, run or mutation-check interaction chains.
+    Chain {
+        #[command(subcommand)]
+        command: ChainCommand,
+    },
     /// Validate schema, IDs, dependency DAG, retirement records and evidence files.
     Validate {
         dir: PathBuf,
@@ -59,6 +83,28 @@ enum Command {
         /// Treat final catalog warnings as errors.
         #[arg(long)]
         strict: bool,
+    },
+    /// Export interactive controls as JSON or serve their local browser UI.
+    Controls {
+        dir: PathBuf,
+        /// Serve controls on an ephemeral loopback port (requires Python 3.9+).
+        #[arg(long)]
+        serve: bool,
+        /// Executable to receive declared CLI argument vectors.
+        #[arg(long, requires = "serve")]
+        cli: Option<String>,
+        /// Host-selected argument placed before the control's arguments (repeatable).
+        #[arg(long, requires = "cli", allow_hyphen_values = true)]
+        cli_arg: Vec<String>,
+        /// Executable for a local stdio MCP server (requires the Python mcp v1 SDK).
+        #[arg(long, requires = "serve")]
+        mcp: Option<String>,
+        /// Fixed startup argument for the MCP server (repeatable).
+        #[arg(long, requires = "mcp", allow_hyphen_values = true)]
+        mcp_arg: Vec<String>,
+        /// Forward a named environment variable to the MCP server (repeatable).
+        #[arg(long, requires = "mcp", value_name = "NAME")]
+        mcp_env: Vec<String>,
     },
     /// Generate the configured baseline-to-target parity report.
     Report {
@@ -747,6 +793,31 @@ impl From<Native> for Language {
 }
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Command::Chain { command } => {
+            let result: Result<bool> = (|| match command {
+                ChainCommand::List { catalog } => {
+                    for chain in Catalog::load(catalog)?.chains {
+                        println!("{}  {}", chain.id, chain.proves.join(", "));
+                    }
+                    Ok(true)
+                }
+                ChainCommand::Run(options) => concordance::chains::runner::run(*options),
+                ChainCommand::Mutate {
+                    catalog,
+                    chain,
+                    replace,
+                    run_args,
+                } => concordance::chains::mutation::mutate(&catalog, &chain, &replace, &run_args),
+            })();
+            match result {
+                Ok(true) => {}
+                Ok(false) => std::process::exit(1),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(2)
+                }
+            }
+        }
         Command::Rollout {
             catalogs,
             platforms,
@@ -852,6 +923,22 @@ fn run(cli: Cli) -> Result<()> {
                 shell_word(&out.display().to_string())
             );
             write_or_check(&out, &content, check, "track", &regenerate)?;
+        }
+        Command::Controls {
+            dir,
+            serve,
+            cli,
+            cli_arg,
+            mcp,
+            mcp_arg,
+            mcp_env,
+        } => {
+            let manifest = concordance::controls::manifest(&Catalog::load(dir)?);
+            if serve {
+                serve_controls(&manifest, cli, cli_arg, mcp, mcp_arg, mcp_env)?;
+            } else {
+                println!("{}", serde_json::to_string_pretty(&manifest)?);
+            }
         }
         Command::Log(args) => concordance::log::run(args)?,
         Command::Suite {
@@ -1774,4 +1861,40 @@ fn main() {
         eprintln!("error: {error}");
         std::process::exit(1);
     }
+}
+
+fn serve_controls(
+    manifest: &serde_json::Value,
+    cli: Option<String>,
+    cli_args: Vec<String>,
+    mcp: Option<String>,
+    mcp_args: Vec<String>,
+    mcp_env: Vec<String>,
+) -> Result<()> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    if cli.is_none() && mcp.is_none() {
+        return Err("--serve needs --cli or --mcp".into());
+    }
+    let config = serde_json::to_vec(&serde_json::json!({
+        "manifest": manifest, "cli": cli, "cli_args": cli_args, "mcp": mcp, "mcp_args": mcp_args, "mcp_env": mcp_env,
+        "html": include_str!("controls/page.html"), "script": include_str!("controls/page.js")
+    }))?;
+    let mut host = Command::new("python3")
+        .args(["-c", include_str!("controls/host.py")])
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("starting Python control host: {e}"))?;
+    let sent = host
+        .stdin
+        .take()
+        .ok_or("missing control host stdin")?
+        .write_all(&config);
+    let status = host.wait()?;
+    sent?;
+    if !status.success() {
+        return Err(format!("control host exited with {status}").into());
+    }
+    Ok(())
 }

@@ -1,0 +1,5 @@
+[platforms]
+local = "."
+[report]
+baseline = "local"
+target = "local"

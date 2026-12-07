@@ -1,0 +1,9 @@
+- id: text.count-words
+  proves: [text.count]
+  steps:
+    - do: text.count
+      with: {text: "one two", unit: words}
+      expect: {ok: true, result: "2 words"}
+    - do: text.count
+      with: {text: "one two", unit: lines}
+      expect: {refused: true}

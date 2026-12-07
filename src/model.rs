@@ -230,6 +230,8 @@ pub struct Entry {
     pub summary: String,
     pub surfaces: Vec<String>,
     pub interactions: Vec<Interaction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<crate::controls::Control>,
     pub states: Vec<String>,
     pub settings: Vec<String>,
     pub data: Data,
@@ -542,6 +544,9 @@ pub struct Config {
     /// Relative to the directory containing catalog.toml; --repo overrides this.
     #[serde(default = "dot")]
     pub repo_root: String,
+    /// Additional chain files relative to the catalog directory.
+    #[serde(default)]
+    pub extra_chain_files: Vec<String>,
     pub platforms: BTreeMap<String, PlatformConfig>,
     /// Optional legacy prefix to strip before resolving a platform's evidence.
     #[serde(default)]
