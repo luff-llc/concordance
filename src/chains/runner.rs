@@ -330,7 +330,7 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
                     step: i + 1,
                     invocation,
                     passed: Some(false),
-                    error: Some(format!("transport error: {e}")),
+                    error: Some(format!("invocation error: {e}")),
                 });
                 transport_error = true;
                 stopped = true;
@@ -460,7 +460,7 @@ pub fn run(mut o: Options) -> Result<bool> {
     }
     if let Some(r) = runs.iter().find(|r| r.transport_error) {
         return Err(format!(
-            "{} [{}]: transport error; see the report",
+            "{} [{}]: invocation error; see the report",
             r.chain, r.transport
         )
         .into());

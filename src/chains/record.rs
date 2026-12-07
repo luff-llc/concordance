@@ -27,18 +27,12 @@ pub(super) fn snapshot(dir: &Path) -> Result<Snapshot> {
     let dirty = if clean {
         None
     } else {
-        let diff = Command::new("git")
-            .args(["diff", "HEAD", "--binary"])
-            .current_dir(&root)
-            .output()?;
-        if !diff.status.success() {
-            return Err("git diff HEAD failed".into());
-        }
+        let digest = diff_digest(&root)?;
         let untracked = git(&root, &["ls-files", "--others", "--exclude-standard"])?;
         let untracked: Vec<_> = untracked.lines().collect();
         Some(format!(
-            "dirty worktree: git diff HEAD --binary sha256 {:x}; untracked files: {}",
-            Sha256::digest(&diff.stdout),
+            "dirty worktree: git diff HEAD --binary sha256 {}; untracked files: {}",
+            digest,
             if untracked.is_empty() {
                 "none".to_owned()
             } else {
@@ -122,4 +116,46 @@ pub(super) fn write(
     crate::project_record::parse(&yaml).map_err(|e| e.join("\n"))?;
     fs::write(dest, yaml)?;
     Ok(())
+}
+
+/// SHA-256 of `git diff HEAD --binary`, streamed so a large change is never held in
+/// memory, with the output pinned against user and repository diff settings.
+fn diff_digest(root: &Path) -> Result<String> {
+    use std::io::Read;
+    let mut child = Command::new("git")
+        .args([
+            "-c",
+            "core.quotePath=true",
+            "diff",
+            "HEAD",
+            "--binary",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            "--diff-algorithm=myers",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--full-index",
+        ])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .current_dir(root)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let mut out = child.stdout.take().ok_or("missing git diff output")?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = out.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    if !child.wait()?.success() {
+        return Err("git diff HEAD failed".into());
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }

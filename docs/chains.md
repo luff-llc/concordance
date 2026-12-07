@@ -102,9 +102,11 @@ params, is a transport error. `runner.crash-is-not-refusal` proves both CLI case
 Steps expect success by default. A failed assertion stops the current chain and
 marks later steps as unrun. Other selected chains and transports run independently.
 Exit 0 means all passed, 1 means an assertion failed, and 2 signals a setup,
-definition or transport error. A transport error (a tool that cannot start, an MCP
-timeout or JSON-RPC error) fails that step, stops its chain and lets the other chains
-run; the report and any record are still written, then the command exits 2. Repeat `--chain` to select several IDs.
+definition or invocation error. Errors in the catalog or chain files stop the
+command before anything runs. An invocation error (a tool that cannot start, an MCP
+timeout or JSON-RPC error, a control without the binding the run needs) fails that
+step as "invocation error", stops its chain and lets the other chains run; the
+report and any record are still written, then the command exits 2. Repeat `--chain` to select several IDs.
 
 ## Testing the runner with chains
 
@@ -115,7 +117,7 @@ checks the exit status. The runner's behavioral assertions live in chains.
 The suite's `catalog.toml` adds `extra_chain_files = ["runner.yaml"]` to the
 usual direct children of `chains/`. These paths are relative to the catalog.
 Both validation and execution use this list and the same nonrecursive discovery.
-The five chains in `tests/chains/runner.yaml` copy `fixtures/runner/` into a
+The seven chains in `tests/chains/runner.yaml` copy `fixtures/runner/` into a
 fresh directory and invoke the running binary there.
 
 - `runner.list` checks the complete text listing of the three runnable fixture chains.
@@ -126,6 +128,8 @@ fresh directory and invoke the running binary there.
   catalog validates every chain before applying a `--chain` filter.
 - `runner.keep` checks the resolved argv in the JSON report after a fixture step
   keeps an entry ID and uses it in a second invocation.
+- `runner.refusal-declared` checks that a control's declared refusal exit code passes `refused: true`.
+- `runner.crash-is-not-refusal` checks that an uncaught exception and a SIGKILL both fail `refused: true`.
 
 ## Run evidence
 
@@ -136,8 +140,9 @@ default to `unknown`. Each chain and transport has a
 unit with a journey step per declared step and the SHA-256 of the chain file as
 file evidence. The record names the catalog repository, its HEAD and clean/dirty
 state at the start, the runner's binary version and SHA-256, and the outcomes. A
-dirty tree also records the SHA-256 of `git diff HEAD --binary` and the untracked
-files in `environment.notes`, so the record names the code that ran. It uses the
+dirty tree also records the SHA-256 of `git diff HEAD --binary` (streamed, with
+external diff, textconv, colour, renames and prefixes pinned so local Git settings do
+not change it) and the untracked files in `environment.notes`, so the record names the code that ran. It uses the
 claim ID `interaction-chains`. The record is unsigned and can be examined with
 the existing [project record tools](project-record.md).
 
