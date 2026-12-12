@@ -11,12 +11,21 @@
     - do: transport.probe
       with: {mode: output}
 
+- id: transport.stderr-output
+  proves: [transport.probe]
+  steps:
+    - do: transport.probe
+      with: {mode: stderr-output}
+
 - id: transport.environment
   proves: [transport.probe]
   steps:
     - do: transport.probe
       with: {mode: environment}
-      expect: {result: {home_is_work_directory: true, locale: C, timezone: UTC, path_is_limited: true}}
+      expect: {result: {home_is_separate: true, outside_source: true, locale: C, timezone: UTC, path_is_limited: true}}
+    - do: transport.probe
+      with: {mode: verify-cleanup}
+      expect: {result: true}
 
 # Five different chains form a finite call graph. The depth check fires before
 # the final leaf, which would otherwise simply print the Concordance version.

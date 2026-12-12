@@ -2,14 +2,24 @@
   proves: [cli.chains]
   given: {fixture: ../fixtures/transport}
   steps:
-    - run: [chain, run, ., --chain, transport.deadline, --chain, transport.output, --chain, transport.environment, --cli, ./probe.py, --format, json]
+    - run: [chain, run, ., --chain, transport.deadline, --chain, transport.output, --chain, transport.stderr-output, --via, both, --cli, ./probe.py, --mcp, ./probe.py, --mcp-arg=--mcp, --format, json]
       expect:
         exit: 2
         json:
-          "$[chain=transport.deadline].steps[0].passed": false
-          "$[chain=transport.deadline].steps[0].error": "invocation error: step timed out"
-          "$[chain=transport.output].steps[0].passed": false
-          "$[chain=transport.output].steps[0].error": "invocation error: output-limit exceeded (1 MiB per stream per step)"
-          "$[chain=transport.environment].steps[0].passed": true
+          "$[0].steps[0].error": "invocation error: step timed out"
+          "$[1].steps[0].error": "invocation error: step timed out"
+          "$[2].steps[0].error": "invocation error: output-limit exceeded (1 MiB per stream per step)"
+          "$[3].steps[0].error": "invocation error: output-limit exceeded (1 MiB per stream per step)"
+          "$[4].steps[0].error": "invocation error: output-limit exceeded (1 MiB per stream per step)"
+          "$[5].steps[0].error": "invocation error: output-limit exceeded (1 MiB per stream per step)"
+    - run: [chain, run, ., --chain, transport.environment, --via, both, --cli, ./probe.py, --mcp, ./probe.py, --mcp-arg=--mcp, --format, json]
+      expect:
+        exit: 0
+        stderr: {not_contains: fixture-private-stderr}
+        json:
+          "$[transport=cli].steps[0].passed": true
+          "$[transport=cli].steps[1].passed": true
+          "$[transport=mcp].steps[0].passed": true
+          "$[transport=mcp].steps[1].passed": true
     - run: [chain, run, ., --chain, depth.one]
       expect: {exit: 0}

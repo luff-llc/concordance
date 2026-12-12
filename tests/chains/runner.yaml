@@ -11,6 +11,8 @@
           fixture.keep  fixture.entry
           fixture.ambiguous  fixture.entry
           fixture.missing-file  fixture.entry
+          fixture.file-mismatch  fixture.entry
+          fixture.missing-capture  fixture.entry
 
 - id: runner.pass
   proves: [cli.chains]
@@ -50,6 +52,27 @@
       expect: {exit: 1, stderr: {contains: "(fixture.invalid): unknown entry fixture.unknown"}}
     - run: [validate, self-capture]
       expect: {exit: 1, stderr: {contains: "(fixture.self-capture): unknown variable"}}
+
+# In this copy the catalog is the Git root. The adopt chains' usual sibling
+# fixture would be above it. Validation must stop at that boundary.
+- id: runner.fixture-boundary
+  proves: [cli.chains]
+  given: {fixture: ., git: {date: "2026-11-01T00:00:00Z"}}
+  steps:
+    - run: [chain, list, .]
+      expect: {exit: 2, stderr: {contains: "given.fixture must stay inside the repository"}}
+
+- id: runner.private-diagnostics
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, ., --chain, fixture.file-mismatch, --chain, fixture.missing-capture, --format, json]
+      expect:
+        exit: 1
+        stdout: {not_contains: "Run chains [preview]"}
+        json:
+          "$[chain=fixture.file-mismatch].steps[0].passed": false
+          "$[chain=fixture.missing-capture].steps[0].error": "keep title: path missing from object result"
 
 - id: runner.keep
   proves: [cli.chains]

@@ -12,3 +12,13 @@
       expect:
         exit: 1
         files: {complete.yaml: {contains: "scope: full"}}
+    - run: [chain, run, record, --chain, record.prepare, --cli, ./record/probe.py]
+    - run: [chain, run, record, --chain, record.sample, --via, both, --cli, ./record/ignored-probe, --mcp, ./runner/crash/server.py, --record, sample.yaml, --by, fixture-checker, --format, json, --out, sample.json]
+      expect:
+        files: {sample.yaml: {contains: "scope: partial"}}
+    - run: [chain, run, record, --chain, record.inspect, --cli, ./record/probe.py]
+    - run: [chain, run, record, --chain, record.edit, --cli, ./record/probe.py, --record, changed.yaml, --by, fixture-checker]
+      expect:
+        exit: 2
+        stderr: {contains: "repository or chain inputs changed during the run"}
+        remains_absent: [changed.yaml]

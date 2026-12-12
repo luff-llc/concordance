@@ -5,8 +5,9 @@
   interactions: [{trigger: Submit a probe, result: Observe the runner limit or process environment}]
   control:
     inputs:
-      - {name: mode, label: Mode, type: string, choices: [delay, output, environment]}
+      - {name: mode, label: Mode, type: string, choices: [delay, output, stderr-output, environment, verify-cleanup]}
     argv: [{input: mode}]
+    tool: probe
   states: [ready]
   settings: []
   data: {reads: [], writes: []}

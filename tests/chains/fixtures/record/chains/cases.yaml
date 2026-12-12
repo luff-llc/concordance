@@ -1,0 +1,26 @@
+- id: record.prepare
+  proves: [record.probe]
+  steps:
+    - do: record.probe
+      with: {mode: prepare}
+
+- id: record.sample
+  proves: [record.probe]
+  given: {fixture: ..}
+  steps:
+    - do: record.probe
+      with: {mode: synthetic-private-argument}
+      expect: {refused: true}
+
+- id: record.inspect
+  proves: [record.probe]
+  steps:
+    - do: record.probe
+      with: {mode: inspect}
+      expect: {result: {digests_match: true, remote_is_public: true, arguments_are_private: true}}
+
+- id: record.edit
+  proves: [record.probe]
+  steps:
+    - do: record.probe
+      with: {mode: edit}

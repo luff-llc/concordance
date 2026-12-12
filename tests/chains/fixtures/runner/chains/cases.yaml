@@ -41,3 +41,17 @@
   steps:
     - run: [--version]
       expect: {unchanged: [missing.txt]}
+
+- id: fixture.file-mismatch
+  proves: [fixture.entry]
+  given: {fixture: ..}
+  steps:
+    - run: [--version]
+      expect: {files: {selectors.json: {contains: missing-label}}}
+
+- id: fixture.missing-capture
+  proves: [fixture.entry]
+  given: {fixture: ..}
+  steps:
+    - run: [entry, ., fixture.entry, --format, json]
+      keep: {title: "$.missing"}

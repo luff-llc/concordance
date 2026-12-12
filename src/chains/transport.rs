@@ -210,7 +210,6 @@ pub(super) fn command(
     cmd.args(args)
         .current_dir(cwd)
         .env_clear()
-        .env("HOME", cwd)
         .env("PATH", std::env::join_paths(dirs)?)
         .env("LC_ALL", "C")
         .env("TZ", "UTC")
@@ -232,25 +231,26 @@ pub(super) fn cli(
     refusal: Option<&[i32]>,
     deadline: Instant,
 ) -> Result<Observation> {
-    let mut child = Process::spawn(cmd)?;
-    if let Some(input) = input {
-        child.send(&serde_json::to_vec(input)?, deadline)?;
-    }
-    let status = child.wait(deadline)?;
-    let stdout = String::from_utf8_lossy(&child.stdout).into_owned();
-    let ok = status.success();
-    let result = serde_json::from_str(&stdout)
-        .unwrap_or_else(|_| Value::String(stdout.trim_end_matches('\n').into()));
-    Ok(Observation {
-        ok,
-        refused: !ok
-            && status
-                .code()
-                .is_some_and(|code| refusal.is_some_and(|codes| codes.contains(&code))),
-        exit: status.code(),
-        result,
-        stdout,
-        stderr: String::from_utf8_lossy(&child.stderr).into_owned(),
+    Process::run(cmd, |mut child| {
+        if let Some(input) = input {
+            child.send(&serde_json::to_vec(input)?, deadline)?;
+        }
+        let status = child.wait(deadline)?;
+        let stdout = String::from_utf8_lossy(&child.stdout).into_owned();
+        let ok = status.success();
+        let result = serde_json::from_str(&stdout)
+            .unwrap_or_else(|_| Value::String(stdout.trim_end_matches('\n').into()));
+        Ok(Observation {
+            ok,
+            refused: !ok
+                && status
+                    .code()
+                    .is_some_and(|code| refusal.is_some_and(|codes| codes.contains(&code))),
+            exit: status.code(),
+            result,
+            stdout,
+            stderr: String::from_utf8_lossy(&child.stderr).into_owned(),
+        })
     })
 }
 fn parameter(value: &Value, fields: &Map<Value>) -> Option<Value> {
@@ -301,13 +301,26 @@ pub(super) struct Mcp {
     deadline: Instant,
 }
 impl Mcp {
-    pub fn open(cmd: Command, deadline: Instant) -> Result<Self> {
-        let mut m = Self {
-            process: Process::spawn(cmd)?,
-            next: 1,
-            deadline,
-        };
-        let result = m.request("initialize", json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"concordance","version":env!("CARGO_PKG_VERSION")}}))?;
+    pub fn invoke(
+        cmd: Command,
+        name: &str,
+        args: Value,
+        deadline: Instant,
+        marker: Option<&serde_json::Map<String, Value>>,
+    ) -> Result<Observation> {
+        Process::run(cmd, |process| {
+            let mut m = Self {
+                process,
+                next: 1,
+                deadline,
+            };
+            m.initialize()?;
+            m.call(name, args, marker)
+        })
+    }
+
+    fn initialize(&mut self) -> Result<()> {
+        let result = self.request("initialize", json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"concordance","version":env!("CARGO_PKG_VERSION")}}))?;
         if result
             .get("protocolVersion")
             .and_then(Value::as_str)
@@ -315,8 +328,7 @@ impl Mcp {
         {
             return Err("invalid MCP initialization".into());
         }
-        m.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
-        Ok(m)
+        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
     }
     fn send(&mut self, msg: Value) -> Result<()> {
         let mut bytes = serde_json::to_vec(&msg)?;
@@ -351,19 +363,14 @@ impl Mcp {
                 .ok_or_else(|| "missing MCP result".into());
         }
     }
-    pub fn call(
+    fn call(
         &mut self,
         name: &str,
         args: Value,
-        deadline: Instant,
         marker: Option<&serde_json::Map<String, Value>>,
     ) -> Result<Observation> {
-        if self.deadline != deadline {
-            self.process.reset_budget();
-            self.deadline = deadline;
-        }
         let reply = self.request("tools/call", json!({"name":name,"arguments":args}))?;
-        self.process.drain_ready(deadline)?;
+        self.process.drain_ready(self.deadline)?;
         let content = reply["content"]
             .as_array()
             .ok_or("MCP response missing content")?;

@@ -14,9 +14,8 @@ concordance chain run examples/controls --cli ./examples/controls/counter.py
 ```
 
 For the MCP example, select a Python interpreter with the MCP v1 SDK. The client
-in Concordance speaks newline-delimited JSON-RPC over stdio. It initializes the
-server, sends the initialized notification, and reuses the session for tool calls
-within the chain. This command exercises the CLI and the SDK server in separate
+in Concordance speaks newline-delimited JSON-RPC over stdio. Each MCP step starts
+a server, initializes it, and calls the declared tool. This command exercises the CLI and the SDK server in separate
 fresh directories, including the refusal of the unsupported unit `lines`.
 
 ```sh
@@ -39,8 +38,10 @@ fi
 
 ## Initial state and steps
 
-Each run starts in a fresh temporary directory. `given.fixture` copies a directory
-relative to the chain file. A fixture can reach a sibling through `..` within the
+Each chain and transport gets a fresh working directory outside the source tree.
+It starts empty unless `given.fixture` copies in a directory relative to the
+chain file or `given.git` initializes Git. Steps in that run share the working
+directory. A fixture can reach a sibling through `..` within the
 Git worktree. For a catalog outside Git, the catalog directory is the boundary.
 Use synthetic fixtures containing ordinary files and directories. Fixture copies
 reject symlinks and Git metadata. `given.git.date` initializes a main branch and
@@ -116,8 +117,8 @@ reply is an invocation error.
 
 Each step has a 30-second deadline. Set `timeout: 5` on a chain to give each
 step five seconds, or on an individual step to override its chain. The allowed
-range is 1–3600 seconds. MCP initialization and the first tool call share the
-first call's deadline. Each step captures up to 1 MiB each of standard output
+range is 1–3600 seconds. MCP initialization and the tool call share the step's
+deadline. Each step captures up to 1 MiB each of standard output
 and standard error. Going over either limit fails the invocation. The runner
 starts each tool in its own process group and terminates that group during
 cleanup. On macOS and Linux it also looks for descendants that have started a
@@ -125,8 +126,10 @@ separate session while their parent is still identifiable. A descendant that
 has already reparented in a separate group can escape this lookup. Nested runs
 have a maximum depth of four.
 
-Child processes run with the temporary working directory as their home,
-`LC_ALL=C`, `TZ=UTC` and a path containing the system directories and the
+Each step gets a fresh private `HOME` alongside the temporary working directory.
+The runner removes the home when the process finishes, including on failure or
+timeout. Cache files written there disappear before the next step starts.
+Child processes get `LC_ALL=C`, `TZ=UTC` and a path containing the system directories and the
 selected tool and interpreter directories. A Python script invoked through
 `uv run` can use the selected virtual environment's interpreter. A given clock
 also sets log timestamps to midnight UTC. Explicit command dates take precedence.
@@ -154,8 +157,11 @@ of `chains/`. The runner journeys check listing, passing and failing steps,
 skipped steps, validation, capture and selector semantics, the chain clock, and
 refusals on both transports. The MCP crash fixture speaks newline-delimited
 JSON-RPC in plain Python. The same client sees a marked refusal pass and a tool
-exception fail. Further journeys check partial and full record scope, deadlines,
-output limits, nesting depth and the child environment.
+exception fail. The record journey checks full and partial scope, compares the
+recorded CLI, MCP and fixture digests with SHA-256 computed from the input files,
+and checks that private arguments and remote credentials stay out of the evidence.
+It changes an ignored file during a run and verifies that publication is refused.
+Other journeys check deadlines, output limits, nesting depth and the child environment.
 
 ## Run evidence
 
@@ -215,42 +221,64 @@ Mac run mutation inside the usual Concordance Pressroom lane.
 
 ### A mutation of the runner itself
 
-The mutation command uses the calling Concordance binary as the judge by
-default. Supply `--judge /absolute/path/to/concordance` to select a trusted
-build explicitly. The judge launches the newly built binary for literal
-`run` steps and evaluates those steps' exit codes and results itself.
+The mutation command uses the calling Concordance binary as its judge by
+default. `--judge EXE` selects a trusted build explicitly. The judge runs each
+literal `run` step with the subject binary and checks its exit status and result.
 
-```sh
-concordance chain mutate tests/chains --chain runner.fail \
-  --judge /absolute/path/to/trusted/concordance \
-  --replace 'src/chains/runner.rs:if actual != Some(want):if false && actual != Some(want)'
+On 12 December 2026 the proof used two scratch copies of `0bf6e85`. All 304
+tracked files were compared. The mutant had one change in
+`src/chains/runner.rs`, in the body of `check`:
+
+```diff
+-    if actual != Some(want) {
++    if false && actual != Some(want) {
 ```
 
-The Rust bootstrap can also be checked by disabling that comparison in a
-separate copy and running its integration test. The outside judge reads the
-negative fixture's exit status before accepting its report.
+The Rust integration test ran from the mutant copy with its own Cargo target
+directory. To repeat it, check out that revision twice, name the copies
+`concordance` and `clean`, apply the diff above to `concordance`, and set
+`proof` to their parent. The recorded run used the following paths.
 
 ```sh
-# From the repository root. The copy includes uncommitted and new source files.
-scratch=$(mktemp -d)
-devdisk claim "$scratch" --kind scratch --owner codex:chains-fix
-copy="$scratch/concordance"
-mkdir "$copy"
-git ls-files -z --cached --others --exclude-standard |
-  rsync -a --from0 --files-from=- ./ "$copy/"
-git -C "$copy" init -q
-sed -i '' 's/if actual != Some(want) {/if false \&\& actual != Some(want) {/' \
-  "$copy/src/chains/runner.rs"
-pressroom run --lane concordance --toolchain rust-1.99.1 --holder codex-chains-fix -- \
-  cargo test --manifest-path "$copy/Cargo.toml" --test interaction_chains
+proof=/private/tmp/claude-501/s/553506140724/scratchpad/concordance-proof.njdjyL
+mutant="$proof/concordance"
+clean="$proof/clean"
+(
+  cd "$mutant" &&
+    pressroom run --lane concordance --toolchain rust-1.99.1 --holder codex-chains-fix -- \
+      env CARGO_TARGET_DIR="$mutant/target" cargo test --test interaction_chains
+)
 ```
 
-Verification on 12 December stopped before Cargo ran. The scratch copy differed
-in one source file, at the comparison above. Both attempts to acquire the
-MacBook heavy-build slot returned exit 1. The second returned:
+Cargo exited 101. The runner still passed its own catalog. The independent Rust
+test rejected the exit code from `fixture.fail`. Output excerpts:
 
 ```text
-host:mikes-macbook-pro/heavy is held by codex/b9f551, 1h40m left.
+test outside_judge_requires_failed_steps ... FAILED
+test concordance_journeys_pass ... ok
+
+assertion `left == right` failed: fixture.fail must exit 1
+  left: Some(0)
+ right: Some(1)
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.69s
 ```
 
-The mutant test result is pending.
+The second command built the judge from the clean copy. `chain mutate` first
+requires `runner.fail` to pass with a clean subject, then rebuilds with the
+same single edit and submits the mutant to that judge. Run from the worktree:
+
+```sh
+pressroom run --lane concordance --toolchain rust-1.99.1 --holder codex-chains-fix -- \
+  sh -c 'cargo run --locked --manifest-path "$1/Cargo.toml" --bin concordance -- \
+    chain mutate "$1/tests/chains" --chain runner.fail \
+    --judge "$CARGO_TARGET_DIR/debug/concordance" --replace "$2"' sh "$clean" \
+  'src/chains/runner.rs:if actual != Some(want):if false && actual != Some(want)'
+```
+
+The clean judge caught the fault at step 1. The command exited 0:
+
+```text
+step 1: "exit: expected [redacted], actual 0"
+caught
+```

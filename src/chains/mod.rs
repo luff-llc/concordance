@@ -315,6 +315,13 @@ pub(crate) fn variable_name(text: &str) -> Option<&str> {
     }
     Some(c.get(1)?.as_str())
 }
+fn source_root(canonical_catalog: &Path) -> &Path {
+    canonical_catalog
+        .ancestors()
+        .find(|p| p.join(".git").exists())
+        .unwrap_or(canonical_catalog)
+}
+
 impl Chain {
     fn fixture_dir(&self, catalog: &Path) -> Result<Option<PathBuf>> {
         let Some(fixture) = &self.given.fixture else {
@@ -324,10 +331,7 @@ impl Chain {
             return Err("given.fixture must be relative to the chain file".into());
         }
         let catalog = catalog.canonicalize()?;
-        let root = catalog
-            .ancestors()
-            .find(|p| p.join(".git").exists())
-            .unwrap_or(&catalog);
+        let root = source_root(&catalog);
         let parent = self
             .file
             .parent()
@@ -540,6 +544,18 @@ impl Temp {
     fn new() -> Result<Self> {
         Self::under(&std::env::temp_dir())
     }
+    fn outside_source(catalog: &Path) -> Result<Self> {
+        let catalog = catalog.canonicalize()?;
+        let source = source_root(&catalog);
+        let mut parent = std::env::temp_dir().canonicalize()?;
+        if parent.starts_with(source) {
+            parent = Path::new("/tmp").canonicalize()?;
+            if parent.starts_with(source) {
+                return Err("no temporary directory outside the catalog source tree".into());
+            }
+        }
+        Self::under(&parent)
+    }
     fn under(parent: &Path) -> Result<Self> {
         fs::create_dir_all(parent)?;
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -550,7 +566,13 @@ impl Temp {
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)
             ));
-            match fs::create_dir(&p) {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&p) {
                 Ok(()) => return Ok(Self(p)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e.into()),

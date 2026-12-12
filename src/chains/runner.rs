@@ -372,12 +372,11 @@ fn run_command(
     Ok(obs)
 }
 fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result<Run> {
-    let temp = Temp::new()?;
+    let temp = Temp::outside_source(&catalog.directory)?;
     let cwd = &temp.0;
     setup(chain, &catalog.directory, cwd)?;
     let clock = chain.given.clock.as_deref();
     let mut vars = Map::new();
-    let mut mcp = None;
     let mut rows = Vec::new();
     let mut stopped = false;
     let mut transport_error = false;
@@ -401,7 +400,7 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
                     step: i + 1,
                     invocation,
                     passed: Some(false),
-                    error: Some(redact(&error.to_string())),
+                    error: Some(diagnostic(&error.to_string())),
                 });
                 stopped = true;
                 continue;
@@ -441,18 +440,13 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
                     )?
                 } else {
                     let name = control.tool.as_deref().ok_or("missing MCP tool")?;
-                    if mcp.is_none() {
-                        mcp = Some(Mcp::open(
-                            command(
-                                o.mcp.as_deref().ok_or("do requires --mcp")?,
-                                &o.mcp_arg,
-                                cwd,
-                                clock,
-                            )?,
-                            deadline,
-                        )?)
-                    }
-                    mcp.as_mut().ok_or("missing MCP session")?.call(
+                    Mcp::invoke(
+                        command(
+                            o.mcp.as_deref().ok_or("do requires --mcp")?,
+                            &o.mcp_arg,
+                            cwd,
+                            clock,
+                        )?,
                         name,
                         params,
                         deadline,

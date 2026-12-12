@@ -21,8 +21,33 @@ pub(super) struct Process {
 }
 
 impl Process {
+    pub fn run<T>(mut command: Command, observe: impl FnOnce(Self) -> Result<T>) -> Result<T> {
+        use cap_fs_ext::ambient_authority;
+        use cap_primitives::fs::{open_ambient_dir, open_dir_nofollow};
+        let temp_parent = command
+            .get_current_dir()
+            .and_then(std::path::Path::parent)
+            .ok_or("missing chain working directory")?;
+        let home = crate::chains::Temp::under(temp_parent)?;
+        let parent = open_ambient_dir(temp_parent, ambient_authority())?;
+        let name = home.0.file_name().ok_or("missing step HOME name")?;
+        let dir = open_dir_nofollow(&parent, name.as_ref())?;
+        command.env("HOME", &home.0);
+        // observe owns the process; its Drop terminates and waits for the child
+        // before we remove anything it wrote. Keep both errors if cleanup fails.
+        let observed = Self::spawn(command).and_then(observe);
+        if let Err(error) = remove_home(&parent, name.as_ref(), &dir) {
+            let failure = format!("could not remove step HOME ({})", error.kind());
+            return Err(match observed {
+                Ok(_) => failure.into(),
+                Err(original) => format!("{original}; {failure}").into(),
+            });
+        }
+        observed
+    }
+
     #[cfg(unix)]
-    pub fn spawn(mut command: Command) -> Result<Self> {
+    fn spawn(mut command: Command) -> Result<Self> {
         use std::os::unix::process::CommandExt;
         let (stdin, input) = io::pipe()?;
         let (output, stdout) = io::pipe()?;
@@ -47,14 +72,8 @@ impl Process {
     }
 
     #[cfg(not(unix))]
-    pub fn spawn(_: Command) -> Result<Self> {
+    fn spawn(_: Command) -> Result<Self> {
         Err("chain execution requires Unix process groups".into())
-    }
-
-    pub fn reset_budget(&mut self) {
-        self.stdout_bytes = self.stdout.len();
-        self.stderr_bytes = 0;
-        self.stderr.clear();
     }
 
     fn pump(&mut self, deadline: Instant) -> Result<bool> {
@@ -153,6 +172,42 @@ impl Process {
             }
         }
     }
+}
+
+fn remove_home(
+    parent: &std::fs::File,
+    name: &std::path::Path,
+    _dir: &std::fs::File,
+) -> io::Result<()> {
+    use cap_primitives::fs::remove_dir_all;
+    match remove_dir_all(parent, name) {
+        #[cfg(unix)]
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            make_cache_dirs_writable(_dir)?;
+            remove_dir_all(parent, name)
+        }
+        result => result,
+    }
+}
+
+// Read-only cache directories need owner write/search permission for unlink.
+// Work on opened directory handles. Never chmod a file, hard link or symlink.
+#[cfg(unix)]
+fn make_cache_dirs_writable(dir: &std::fs::File) -> io::Result<()> {
+    use cap_primitives::fs::{open_dir_nofollow, read_base_dir, set_permissions, Permissions};
+    use std::{os::unix::fs::PermissionsExt, path::Path};
+    let mut mode = dir.metadata()?.permissions();
+    if mode.mode() & 0o700 != 0o700 {
+        mode.set_mode(mode.mode() | 0o700);
+        set_permissions(dir, Path::new("."), Permissions::from_std(mode))?;
+    }
+    for entry in read_base_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            make_cache_dirs_writable(&open_dir_nofollow(dir, entry.file_name().as_ref())?)?;
+        }
+    }
+    Ok(())
 }
 
 fn read_ready(
