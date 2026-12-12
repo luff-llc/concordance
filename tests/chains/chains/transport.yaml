@@ -1,0 +1,15 @@
+- id: runner.transport-limits
+  proves: [cli.chains]
+  given: {fixture: ../fixtures/transport}
+  steps:
+    - run: [chain, run, ., --chain, transport.deadline, --chain, transport.output, --chain, transport.environment, --cli, ./probe.py, --format, json]
+      expect:
+        exit: 2
+        json:
+          "$[chain=transport.deadline].steps[0].passed": false
+          "$[chain=transport.deadline].steps[0].error": "invocation error: step timed out"
+          "$[chain=transport.output].steps[0].passed": false
+          "$[chain=transport.output].steps[0].error": "invocation error: output-limit exceeded (1 MiB per stream per step)"
+          "$[chain=transport.environment].steps[0].passed": true
+    - run: [chain, run, ., --chain, depth.one]
+      expect: {exit: 0}

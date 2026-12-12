@@ -1,10 +1,9 @@
 use super::*;
 use crate::controls::{Argument, Control};
 use serde_json::json;
-use std::{
-    io::{BufRead, BufReader, Write},
-    process::{Child, Command, Stdio},
-};
+use std::{io::Read, process::Command, time::Instant};
+mod process;
+use process::Process;
 
 #[derive(Serialize)]
 pub(super) struct Observation {
@@ -15,57 +14,243 @@ pub(super) struct Observation {
     pub stdout: String,
     pub stderr: String,
 }
-pub(super) fn command(exe: &str, args: &[String], cwd: &Path, clock: Option<&str>) -> Command {
-    let mut cmd = Command::new(exe);
-    cmd.args(args).current_dir(cwd);
-    for (k, _) in std::env::vars_os() {
-        let key = k.to_string_lossy();
-        if key.starts_with("GIT_") || key.starts_with("CONCORDANCE_") {
-            cmd.env_remove(k);
+const SYSTEM_PATH: &str = "/usr/bin:/bin";
+const DEPTH: &str = "CONCORDANCE_CHAIN_DEPTH";
+
+fn depth() -> Result<u32> {
+    match std::env::var(DEPTH) {
+        Ok(value) => value
+            .parse()
+            .map_err(|_| "invalid chain nesting depth".into()),
+        Err(std::env::VarError::NotPresent) => Ok(0),
+        Err(_) => Err("invalid chain nesting depth".into()),
+    }
+}
+
+pub(super) fn check_depth() -> Result<()> {
+    if depth()? > 4 {
+        return Err("chain nesting limit exceeded (4)".into());
+    }
+    Ok(())
+}
+
+fn executable(path: &Path) -> bool {
+    let Ok(info) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if info.permissions().mode() & 0o111 == 0 {
+            return false;
         }
     }
-    cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+    info.is_file()
+}
+
+/// Resolve explicit caller tool names once, before changing working directory.
+/// Preserve the path to a venv's executable; canonicalizing its symlink selects
+/// the base interpreter instead.
+pub(super) fn resolve_executable(name: &str) -> Result<PathBuf> {
+    let path = Path::new(name);
+    if path.components().count() > 1 {
+        return Ok(std::path::absolute(path)?);
+    }
+    let resolved = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(path))
+        .find(|p| executable(p))
+        .ok_or("named executable was not found")?;
+    Ok(std::path::absolute(resolved)?)
+}
+
+enum Shebang {
+    Native(PathBuf),
+    Env {
+        interpreter: PathBuf,
+        args: Vec<String>,
+    },
+    OtherEnv,
+}
+
+impl Shebang {
+    fn interpreter(&self) -> Option<&Path> {
+        match self {
+            Self::Native(path)
+            | Self::Env {
+                interpreter: path, ..
+            } => Some(path),
+            Self::OtherEnv => None,
+        }
+    }
+}
+
+fn shebang(exe: &Path) -> Result<Option<Shebang>> {
+    use cap_fs_ext::{ambient_authority, OpenOptionsSyncExt};
+    use cap_primitives::fs::{open_ambient, OpenOptions};
+    let mut file = open_ambient(
+        exe,
+        OpenOptions::new().read(true).nonblock(true),
+        ambient_authority(),
+    )?;
+    if !file.metadata()?.is_file() {
+        return Err("executable must be an ordinary file".into());
+    }
+    let mut prefix = [0; 2];
+    if file.read(&mut prefix)? != 2 || &prefix != b"#!" {
+        return Ok(None);
+    }
+    use std::io::BufRead;
+    let mut line = Vec::new();
+    std::io::BufReader::new(file.take(4096)).read_until(b'\n', &mut line)?;
+    let mut words = std::str::from_utf8(&line)?.split_ascii_whitespace();
+    let name = words.next().ok_or("missing script interpreter")?;
+    if name != "/usr/bin/env" {
+        return Ok(Some(Shebang::Native(PathBuf::from(name))));
+    }
+    let Some(mut name) = words.next() else {
+        return Ok(Some(Shebang::OtherEnv));
+    };
+    let split = name == "-S";
+    if split {
+        let Some(interpreter) = words.next() else {
+            return Ok(Some(Shebang::OtherEnv));
+        };
+        name = interpreter;
+    }
+    let args: Vec<String> = words.map(str::to_owned).collect();
+    let simple = |word: &str| {
+        word.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-./=:+".contains(c))
+    };
+    if name.starts_with('-')
+        || name.contains(['/', '='])
+        || !simple(name)
+        || (!split && !args.is_empty())
+        || args.iter().any(|a| !simple(a))
+    {
+        // Preserve env's native parser (quoting, assignments and options) for
+        // ordinary runs. A durable record requires an identifiable interpreter.
+        return Ok(Some(Shebang::OtherEnv));
+    }
+    // uv run supplies an explicitly selected Python environment. Use just its
+    // interpreter, without carrying the caller's PATH or Python configuration.
+    let venv = std::env::var_os("VIRTUAL_ENV")
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute() && d.join("pyvenv.cfg").is_file() && name.starts_with("python"))
+        .map(|d| d.join("bin").join(name))
+        .filter(|p| executable(p));
+    let interp = venv.or_else(|| {
+        std::env::split_paths(SYSTEM_PATH)
+            .map(|d| d.join(name))
+            .find(|p| executable(p))
+    });
+    Ok(Some(Shebang::Env {
+        interpreter: match interp {
+            Some(path) => path,
+            None => resolve_executable(name)?,
+        },
+        args,
+    }))
+}
+
+pub(super) fn interpreter(exe: &Path) -> Result<Option<PathBuf>> {
+    shebang(exe)?
+        .map(|s| {
+            s.interpreter()
+                .filter(|path| path.is_absolute())
+                .map(Path::to_owned)
+                .ok_or_else(|| "cannot identify interpreter for recorded env shebang".into())
+        })
+        .transpose()
+}
+
+pub(super) fn command(
+    exe: &str,
+    args: &[String],
+    cwd: &Path,
+    clock: Option<&str>,
+) -> Result<Command> {
+    let path = if exe == "git" {
+        PathBuf::from("/usr/bin/git")
+    } else {
+        resolve_executable(exe)?
+    };
+    let script = shebang(&path)?;
+    let mut cmd = if let Some(Shebang::Env { interpreter, args }) = &script {
+        if !executable(&path) {
+            return Err("script is not executable".into());
+        }
+        let mut cmd = Command::new(interpreter);
+        cmd.args(args).arg(&path);
+        cmd
+    } else {
+        Command::new(&path)
+    };
+    let mut dirs: Vec<_> = std::env::split_paths(SYSTEM_PATH).collect();
+    for dir in [
+        path.parent(),
+        script
+            .as_ref()
+            .and_then(Shebang::interpreter)
+            .and_then(Path::parent),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if dir.is_absolute() && !dirs.iter().any(|d| d == dir) {
+            dirs.push(dir.to_owned());
+        }
+    }
+    let depth = depth()?;
+    let inherited_clock = if depth > 0 {
+        crate::continuous::clock_date()
+    } else {
+        None
+    };
+    cmd.args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .env("HOME", cwd)
+        .env("PATH", std::env::join_paths(dirs)?)
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONNOUSERSITE", "1")
+        .env(DEPTH, depth.saturating_add(1).to_string())
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CEILING_DIRECTORIES", cwd.parent().unwrap_or(cwd));
-    if let Some(today) = clock {
+    if let Some(today) = clock.or(inherited_clock.as_deref()) {
         cmd.env("CONCORDANCE_TODAY", today);
     }
-    cmd
+    Ok(cmd)
 }
-/// `refusal` is the control's declared refusal exit codes; `None` for plain commands.
-/// Only a declared code counts as a refusal, so a crash or signal is never one.
+
 pub(super) fn cli(
-    mut cmd: Command,
+    cmd: Command,
     input: Option<&Value>,
     refusal: Option<&[i32]>,
+    deadline: Instant,
 ) -> Result<Observation> {
-    cmd.stdin(if input.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    })
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-    let mut child = cmd.spawn()?;
+    let mut child = Process::spawn(cmd)?;
     if let Some(input) = input {
-        serde_json::to_writer(child.stdin.take().ok_or("missing stdin")?, input)?
+        child.send(&serde_json::to_vec(input)?, deadline)?;
     }
-    let output = child.wait_with_output()?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let ok = output.status.success();
+    let status = child.wait(deadline)?;
+    let stdout = String::from_utf8_lossy(&child.stdout).into_owned();
+    let ok = status.success();
     let result = serde_json::from_str(&stdout)
         .unwrap_or_else(|_| Value::String(stdout.trim_end_matches('\n').into()));
     Ok(Observation {
         ok,
         refused: !ok
-            && output
-                .status
+            && status
                 .code()
                 .is_some_and(|code| refusal.is_some_and(|codes| codes.contains(&code))),
-        exit: output.status.code(),
+        exit: status.code(),
         result,
         stdout,
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        stderr: String::from_utf8_lossy(&child.stderr).into_owned(),
     })
 }
 fn parameter(value: &Value, fields: &Map<Value>) -> Option<Value> {
@@ -111,35 +296,18 @@ pub(super) fn argv(control: &Control, fields: &Map<Value>) -> Result<Vec<String>
         .collect()
 }
 pub(super) struct Mcp {
-    child: Child,
-    output: std::sync::mpsc::Receiver<std::io::Result<String>>,
+    process: Process,
     next: u64,
-}
-impl Drop for Mcp {
-    fn drop(&mut self) {
-        self.child.stdin.take();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+    deadline: Instant,
 }
 impl Mcp {
-    pub fn open(mut cmd: Command) -> Result<Self> {
-        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-        let reader = BufReader::new(child.stdout.take().ok_or("missing MCP output")?);
-        let (sender, output) = std::sync::mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            for line in reader.lines() {
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
+    pub fn open(cmd: Command, deadline: Instant) -> Result<Self> {
         let mut m = Self {
-            child,
-            output,
+            process: Process::spawn(cmd)?,
             next: 1,
+            deadline,
         };
-        let result=m.request("initialize",json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"concordance","version":env!("CARGO_PKG_VERSION")}}))?;
+        let result = m.request("initialize", json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"concordance","version":env!("CARGO_PKG_VERSION")}}))?;
         if result
             .get("protocolVersion")
             .and_then(Value::as_str)
@@ -151,23 +319,18 @@ impl Mcp {
         Ok(m)
     }
     fn send(&mut self, msg: Value) -> Result<()> {
-        let stdin = self.child.stdin.as_mut().ok_or("closed MCP input")?;
-        serde_json::to_writer(&mut *stdin, &msg)?;
-        stdin.write_all(b"\n")?;
-        stdin.flush()?;
-        Ok(())
+        let mut bytes = serde_json::to_vec(&msg)?;
+        bytes.push(b'\n');
+        self.process.send(&bytes, self.deadline)
     }
     fn request(&mut self, method: &str, params: Value) -> Result<Value> {
         let id = self.next;
         self.next += 1;
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
-            let line = self
-                .output
-                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                .map_err(|e| format!("MCP {method}: {e}"))??;
-            let msg: Value = serde_json::from_str(&line)?;
+            let line = self.process.line(self.deadline)?;
+            let msg: Value =
+                serde_json::from_slice(&line).map_err(|_| "invalid JSON-RPC message")?;
             if msg["jsonrpc"] != "2.0" {
                 return Err("invalid JSON-RPC version".into());
             }
@@ -178,9 +341,9 @@ impl Mcp {
                 return Err("unexpected JSON-RPC response id".into());
             }
             // A JSON-RPC error (including invalid params) is a transport failure, never a
-            // refusal: only a tool result with isError is the application saying no.
-            if let Some(err) = msg.get("error") {
-                return Err(format!("MCP {method}: {err}").into());
+            // refusal. Tool results are checked against the declaration in call().
+            if msg.get("error").is_some() {
+                return Err(format!("MCP {method} returned a JSON-RPC error").into());
             }
             return msg
                 .get("result")
@@ -188,16 +351,38 @@ impl Mcp {
                 .ok_or_else(|| "missing MCP result".into());
         }
     }
-    pub fn call(&mut self, name: &str, args: Value) -> Result<Observation> {
+    pub fn call(
+        &mut self,
+        name: &str,
+        args: Value,
+        deadline: Instant,
+        marker: Option<&serde_json::Map<String, Value>>,
+    ) -> Result<Observation> {
+        if self.deadline != deadline {
+            self.process.reset_budget();
+            self.deadline = deadline;
+        }
         let reply = self.request("tools/call", json!({"name":name,"arguments":args}))?;
+        self.process.drain_ready(deadline)?;
         let content = reply["content"]
             .as_array()
             .ok_or("MCP response missing content")?;
-        let refused = reply
+        let is_error = reply
             .get("isError")
             .map(|v| v.as_bool().ok_or("invalid isError"))
             .transpose()?
             .unwrap_or(false);
+        let refused = is_error
+            && marker.is_some_and(|marker| {
+                !marker.is_empty()
+                    && reply["structuredContent"]
+                        .as_object()
+                        .is_some_and(|object| {
+                            marker
+                                .iter()
+                                .all(|(key, value)| object.get(key) == Some(value))
+                        })
+            });
         let result = match reply.get("structuredContent") {
             Some(obj)
                 if obj
@@ -214,7 +399,7 @@ impl Mcp {
         };
         Ok(Observation {
             result,
-            ok: !refused,
+            ok: !is_error,
             refused,
             exit: None,
             stdout: String::new(),

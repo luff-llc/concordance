@@ -20,8 +20,7 @@ pub struct Control {
     pub stdin: Option<Stdin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<Grant>,
-    /// How the CLI binding says no. Only these exit codes count as a refusal; any
-    /// other failure (a crash, a signal, an undeclared code) is a failure.
+    /// How each binding identifies an application refusal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusal: Option<Refusal>,
 }
@@ -29,7 +28,10 @@ pub struct Control {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Refusal {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exit: Vec<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,8 +119,13 @@ impl Control {
         if self.stdin.is_some() && self.argv.is_none() {
             error("stdin requires a CLI argument vector".into());
         }
-        if self.refusal.is_some() && self.argv.is_none() {
-            error("refusal requires a CLI argument vector".into());
+        if let Some(r) = &self.refusal {
+            if !r.exit.is_empty() && self.argv.is_none() {
+                error("refusal exit codes require a CLI argument vector".into());
+            }
+            if r.mcp.is_some() && self.tool.is_none() {
+                error("an MCP refusal marker requires a tool".into());
+            }
         }
         if let Some(template) = &self.arguments {
             if self.stdin.is_none() && self.tool.is_none() {

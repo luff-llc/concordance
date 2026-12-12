@@ -1,5 +1,5 @@
 - id: fixture.entry
-  title: Run interaction chains
+  title: "Run chains [preview]"
   summary: List chains, validate their claims and report each step's outcome.
   surfaces: [cli]
   interactions: [{trigger: Run a chain, result: See the outcome of each step}]

@@ -1,0 +1,45 @@
+- id: transport.deadline
+  proves: [transport.probe]
+  steps:
+    - do: transport.probe
+      with: {mode: delay}
+      timeout: 1
+
+- id: transport.output
+  proves: [transport.probe]
+  steps:
+    - do: transport.probe
+      with: {mode: output}
+
+- id: transport.environment
+  proves: [transport.probe]
+  steps:
+    - do: transport.probe
+      with: {mode: environment}
+      expect: {result: {home_is_work_directory: true, locale: C, timezone: UTC, path_is_limited: true}}
+
+# Five different chains form a finite call graph. The depth check fires before
+# the final leaf, which would otherwise simply print the Concordance version.
+- id: depth.one
+  proves: [transport.probe]
+  given: {fixture: ..}
+  steps: [{run: [chain, run, ., --chain, depth.two]}]
+
+- id: depth.two
+  proves: [transport.probe]
+  given: {fixture: ..}
+  steps: [{run: [chain, run, ., --chain, depth.three]}]
+
+- id: depth.three
+  proves: [transport.probe]
+  given: {fixture: ..}
+  steps: [{run: [chain, run, ., --chain, depth.four]}]
+
+- id: depth.four
+  proves: [transport.probe]
+  given: {fixture: ..}
+  steps: [{run: [chain, run, ., --chain, depth.leaf], expect: {exit: 2, stderr: {contains: "chain nesting limit exceeded"}}}]
+
+- id: depth.leaf
+  proves: [transport.probe]
+  steps: [{run: [--version]}]

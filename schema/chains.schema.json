@@ -38,6 +38,7 @@
           "type": "string"
         },
         "json": {
+          "description": "JSON paths mapped to expected values. Each selector must match exactly one element by typed equality.",
           "type": "object",
           "additionalProperties": true
         }
@@ -88,6 +89,7 @@
           "type": "string"
         },
         "json": {
+          "description": "JSON paths mapped to expected values. Each selector must match exactly one element by typed equality.",
           "type": "object",
           "additionalProperties": true
         },
@@ -103,7 +105,15 @@
             "$ref": "#/$defs/file"
           }
         },
+        "remains_absent": {
+          "description": "Each path must be absent before and after this step.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "unchanged": {
+          "description": "Each regular file must exist before and after this step with identical bytes.",
           "type": "array",
           "items": {
             "type": "string"
@@ -118,6 +128,7 @@
           "type": "object",
           "properties": {
             "keep": {
+              "description": "Capture paths from a passing result for use in later steps.",
               "type": "object",
               "additionalProperties": {
                 "type": "string"
@@ -126,6 +137,7 @@
             "expect": {
               "$ref": "#/$defs/expect"
             },
+            "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "Step deadline in seconds. Defaults to 30."},
             "do": {
               "type": "string"
             },
@@ -143,6 +155,7 @@
           "type": "object",
           "properties": {
             "keep": {
+              "description": "Capture paths from a passing result for use in later steps.",
               "type": "object",
               "additionalProperties": {
                 "type": "string"
@@ -151,6 +164,7 @@
             "expect": {
               "$ref": "#/$defs/expect"
             },
+            "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "Step deadline in seconds. Defaults to 30."},
             "run": {
               "type": "array",
               "items": {
@@ -182,6 +196,7 @@
           ]
         },
         "fixture": {
+          "description": "Ordinary fixture directory relative to this chain file and contained in its Git worktree, or in its catalog when outside Git.",
           "type": "string"
         },
         "clock": {
@@ -194,6 +209,7 @@
     "chain": {
       "type": "object",
       "properties": {
+        "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "Default deadline in seconds for each step in this chain."},
         "id": {
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9-]*(\\.[a-z0-9][a-z0-9-]*)*$"

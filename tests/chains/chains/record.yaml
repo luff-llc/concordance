@@ -1,0 +1,14 @@
+- id: runner.record-selection
+  proves: [cli.chains]
+  given:
+    fixture: ../fixtures
+    git: {date: "2026-11-01T00:00:00Z"}
+  steps:
+    - run: [chain, run, runner/crash, --chain, crash.declared, --cli, ./runner/crash/act.py, --record, selected.yaml, --by, fixture-checker]
+      expect:
+        exit: 0
+        files: {selected.yaml: {contains: "scope: partial"}}
+    - run: [chain, run, runner, --record, complete.yaml, --by, fixture-checker]
+      expect:
+        exit: 1
+        files: {complete.yaml: {contains: "scope: full"}}

@@ -28,6 +28,9 @@ enum ChainCommand {
         chain: String,
         #[arg(long)]
         replace: String,
+        /// Trusted Concordance executable that evaluates the baseline and the mutant.
+        #[arg(long)]
+        judge: Option<PathBuf>,
         /// Options passed to each `chain run`, after `--` (for example `-- --cli ./tool.py`).
         /// Relative paths resolve against the repository root of the copy, so a mutated
         /// tool script is the one that runs.
@@ -806,14 +809,21 @@ fn run(cli: Cli) -> Result<()> {
                     catalog,
                     chain,
                     replace,
+                    judge,
                     run_args,
-                } => concordance::chains::mutation::mutate(&catalog, &chain, &replace, &run_args),
+                } => concordance::chains::mutation::mutate(
+                    &catalog,
+                    &chain,
+                    &replace,
+                    judge.as_deref(),
+                    &run_args,
+                ),
             })();
             match result {
                 Ok(true) => {}
                 Ok(false) => std::process::exit(1),
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    eprintln!("error: {}", concordance::chains::diagnostic(&e.to_string()));
                     std::process::exit(2)
                 }
             }

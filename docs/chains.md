@@ -39,13 +39,13 @@ fi
 
 ## Initial state and steps
 
-Each run starts in an empty temporary directory. `given.fixture` copies a
-directory relative to the chain file into it. Use synthetic fixture trees with
-ordinary files and directories. `given.git.date` initializes a main branch and
-commits the fixture with fixed author, committer and timestamps. Invocations
-isolate Git configuration from the user's settings. `given.clock` supplies
-`CONCORDANCE_TODAY` and supplies `--today` for track, suite and gate-release
-unless the step explicitly sets it.
+Each run starts in a fresh temporary directory. `given.fixture` copies a directory
+relative to the chain file. A fixture can reach a sibling through `..` within the
+Git worktree. For a catalog outside Git, the catalog directory is the boundary.
+Use synthetic fixtures containing ordinary files and directories. Fixture copies
+reject symlinks and Git metadata. `given.git.date` initializes a main branch and
+commits the fixture with fixed author, committer and timestamps. `given.clock`
+supplies the UTC calendar date used by date-sensitive Concordance commands.
 
 ```yaml
 - id: tracker.read
@@ -57,7 +57,9 @@ unless the step explicitly sets it.
   steps:
     - run: [track, ., --format, json]
       keep: {release: "$.releases[0].id"}
-      expect: {exit: 0, json: {"$.releases[0].id": "{release}"}}
+      expect: {exit: 0, json: {"$.releases[0].id": release.preview}}
+    - run: [track, ., --format, json]
+      expect: {json: {"$.releases[id={release}].id": release.preview}}
 ```
 
 A `run` step invokes this Concordance binary with literal argv. A `do` step
@@ -71,12 +73,18 @@ CLI results are parsed as JSON when possible. Other results are text with final
 newlines removed. For `track --format json`, the result is the generated JSON
 document. MCP uses structured content when supplied, including the scalar
 `result` wrapper used by FastMCP, or the text from a single text block.
-`keep` extracts values before the current step's expectations. A whole
-`{name}` preserves the JSON type, and embedded references and argv use text.
-Variables are local to one chain and transport. A path starts with `$`, followed
-by any combination of `.key`, zero-based `[0]`, and `[key=value]` selecting
-the first matching array element. Missing paths fail even when the expected
-value is null.
+`keep` publishes captured values after every assertion in the step passes. A
+step may reference names captured by earlier steps in the same chain and
+transport. A whole `{name}` preserves its JSON type. Embedded references and
+literal argv resolve to text.
+
+Paths start with `$` and accept object keys (`.key`), zero-based array indices
+(`[0]`) and selectors (`[key=value]`). A selector must match exactly one array
+element. `[id=1]` selects a number and `[id="1"]` selects a string. Other bare
+words such as `[platform=ios]` select strings. Quote a string using JSON syntax
+when it contains a closing bracket or spells a JSON literal. In `[id={saved}]`,
+the captured value is compared directly, so punctuation in it is ordinary data.
+A missing path fails even when the expected value is null.
 
 | Expectation | Observation |
 | --- | --- |
@@ -85,66 +93,87 @@ value is null.
 | `result` | Exact JSON value or text |
 | `json` | Map of result paths to expected values |
 | `files` | Map of relative paths to `exists`, `contains`, and/or `json` checks |
-| `unchanged` | Paths whose bytes, including absence, must match the pre-step snapshot |
+| `unchanged` | Files that exist before and after the step with identical bytes |
+| `remains_absent` | Paths that must be absent both before and after the step |
 | `stdout`, `stderr` | `contains` and/or `not_contains` for plain CLI output |
 | `result_file` | Compare a JSON result to a fixture's .json file, or raw stdout to a text golden |
 
 ### Refusals
 
-A refusal is the application saying no, not any failure. Over the CLI, a control
-declares the exit codes it refuses with, `refusal: {exit: [3]}`, and only those
-count: a crash, a signal or any other exit code fails a `refused: true` step.
-`validate` rejects a chain that expects `refused` from a CLI-bound control with no
-declared refusal, and `refused` on a `run` step (use `exit`). Over MCP, only a tool
-result with `isError: true` is a refusal; every JSON-RPC error, including invalid
-params, is a transport error. `runner.crash-is-not-refusal` proves both CLI cases.
+A control can declare `refusal: {exit: [3], mcp: {code: refused}}`. A CLI
+refusal must exit with a declared code. An MCP refusal must return
+`isError: true` and a `structuredContent` object containing every declared
+marker field with its exact JSON value. Additional fields are allowed. A control
+used with a refusal assertion must declare its marker for each binding it offers.
+Use an exact `exit` expectation for a literal command.
 
-Steps expect success by default. A failed assertion stops the current chain and
-marks later steps as unrun. Other selected chains and transports run independently.
-Exit 0 means all passed, 1 means an assertion failed, and 2 signals a setup,
-definition or invocation error. Errors in the catalog or chain files stop the
-command before anything runs. An invocation error (a tool that cannot start, an MCP
-timeout or JSON-RPC error, a control without the binding the run needs) fails that
-step as "invocation error", stops its chain and lets the other chains run; the
-report and any record are still written, then the command exits 2. Repeat `--chain` to select several IDs.
+An undeclared CLI failure or generic MCP tool exception fails the step,
+including a step expecting `ok: false` or `refused: false`. An exact CLI
+exit expectation can check a known failed command. A JSON-RPC error or invalid
+reply is an invocation error.
+
+### Execution limits and reports
+
+Each step has a 30-second deadline. Set `timeout: 5` on a chain to give each
+step five seconds, or on an individual step to override its chain. The allowed
+range is 1–3600 seconds. MCP initialization and the first tool call share the
+first call's deadline. Each step captures up to 1 MiB each of standard output
+and standard error. Going over either limit fails the invocation. The runner
+starts each tool in its own process group and terminates that group during
+cleanup. On macOS and Linux it also looks for descendants that have started a
+separate session while their parent is still identifiable. A descendant that
+has already reparented in a separate group can escape this lookup. Nested runs
+have a maximum depth of four.
+
+Child processes run with the temporary working directory as their home,
+`LC_ALL=C`, `TZ=UTC` and a path containing the system directories and the
+selected tool and interpreter directories. A Python script invoked through
+`uv run` can use the selected virtual environment's interpreter. A given clock
+also sets log timestamps to midnight UTC. Explicit command dates take precedence.
+
+The report identifies each step by its number and its control ID or `run`.
+Argument values, standard input and full child results stay private. Failed
+comparisons report types, exit codes or lengths. Diagnostics mask credential
+values from the environment and remove credentials from URLs. MCP standard
+error is captured privately.
+
+Steps expect success by default. Failed assertions stop the current chain.
+Other selected chains and transports continue. Exit 0 means every step passed,
+1 means an assertion failed, and 2 means a definition, setup or invocation
+failed. An invocation error appears in its step report. Repeat `--chain` to
+select several IDs.
 
 ## Testing the runner with chains
 
-The only Rust bootstrap for the chain runner is `concordance_journeys_pass` in
-`tests/interaction_chains.rs`. It runs `concordance chain run tests/chains` and
-checks the exit status. The runner's behavioral assertions live in chains.
+`tests/interaction_chains.rs` runs the acceptance catalog. A second Rust test
+invokes `fixture.fail` and `crash.crashed` separately and checks each process
+exit code and JSON report. Both must exit 1 with `steps[0].passed == false`.
 
-The suite's `catalog.toml` adds `extra_chain_files = ["runner.yaml"]` to the
-usual direct children of `chains/`. These paths are relative to the catalog.
-Both validation and execution use this list and the same nonrecursive discovery.
-The seven chains in `tests/chains/runner.yaml` copy `fixtures/runner/` into a
-fresh directory and invoke the running binary there.
-
-- `runner.list` checks the complete text listing of the three runnable fixture chains.
-- `runner.pass` checks exit 0 and the passing step in the JSON report.
-- `runner.fail` checks exit 1, the failed invocation, its expectation error and the unrun next step.
-- `runner.validate` checks the diagnostic naming the invalid chain and the unknown entry.
-  The invalid chain has its own catalog under `fixtures/runner/invalid/` because a
-  catalog validates every chain before applying a `--chain` filter.
-- `runner.keep` checks the resolved argv in the JSON report after a fixture step
-  keeps an entry ID and uses it in a second invocation.
-- `runner.refusal-declared` checks that a control's declared refusal exit code passes `refused: true`.
-- `runner.crash-is-not-refusal` checks that an uncaught exception and a SIGKILL both fail `refused: true`.
+The suite's `catalog.toml` includes `runner.yaml` alongside the direct children
+of `chains/`. The runner journeys check listing, passing and failing steps,
+skipped steps, validation, capture and selector semantics, the chain clock, and
+refusals on both transports. The MCP crash fixture speaks newline-delimited
+JSON-RPC in plain Python. The same client sees a marked refusal pass and a tool
+exception fail. Further journeys check partial and full record scope, deadlines,
+output limits, nesting depth and the child environment.
 
 ## Run evidence
 
 `--record FILE --by MEMBER` writes a version 1 project check. `--by` (required)
 is the author id, `--by-kind` is `agent` (default), `human` or `automation`,
 `--principal` defaults to `--by`, and `--model`, `--harness` and `--account`
-default to `unknown`. Each chain and transport has a
-unit with a journey step per declared step and the SHA-256 of the chain file as
-file evidence. The record names the catalog repository, its HEAD and clean/dirty
-state at the start, the runner's binary version and SHA-256, and the outcomes. A
-dirty tree also records the SHA-256 of `git diff HEAD --binary` (streamed, with
-external diff, textconv, colour, renames and prefixes pinned so local Git settings do
-not change it) and the untracked files in `environment.notes`, so the record names the code that ran. It uses the
-claim ID `interaction-chains`. The record is unsigned and can be examined with
-the existing [project record tools](project-record.md).
+default to `unknown`. Each chain and transport has a unit with a journey step per
+declared step and the SHA-256 of the chain file as evidence.
+
+The record identifies the commit and compares the Git index, worktree, named
+executables, fixed arguments and fixture inputs before and after the run. A
+difference prevents publication. The worktree digest includes ignored files.
+The `chain_run` mapping lists the catalog, selectors, requested transports,
+executed combinations and omitted chains. An unfiltered run covering all
+applicable transports uses the `interaction-chains` claim. A subset uses
+`interaction-chains.partial`. Records are unsigned. See the
+[record fields](format.md#interaction-chains) and
+[project record tools](project-record.md).
 
 ## Five CLI journeys
 
@@ -186,20 +215,42 @@ Mac run mutation inside the usual Concordance Pressroom lane.
 
 ### A mutation of the runner itself
 
-From the repository root on the studio Mac, this command discards the result
-of each JSON path comparison in the copied runner:
+The mutation command uses the calling Concordance binary as the judge by
+default. Supply `--judge /absolute/path/to/concordance` to select a trusted
+build explicitly. The judge launches the newly built binary for literal
+`run` steps and evaluates those steps' exit codes and results itself.
 
 ```sh
-pressroom run --lane concordance --toolchain rust-1.99.1 --holder codex-chains -- \
-  cargo run --quiet -- chain mutate tests/chains --chain runner.fail \
-  --replace 'src/chains/runner.rs:check(want, path(Some(actual), p)?, p)?:let _ = check(want, path(Some(actual), p)?, p);'
+concordance chain mutate tests/chains --chain runner.fail \
+  --judge /absolute/path/to/trusted/concordance \
+  --replace 'src/chains/runner.rs:if actual != Some(want):if false && actual != Some(want)'
 ```
 
-The baseline passed. The edited binary ran both layers. Its inner
-`fixture.fail` accepted the wrong entry ID and exited 0. The outer chain
-still checked the subprocess exit status, independently of JSON comparison.
-Mutation printed `caught` and exited 0. Its step diagnostic was:
+The Rust bootstrap can also be checked by disabling that comparison in a
+separate copy and running its integration test. The outside judge reads the
+negative fixture's exit status before accepting its report.
+
+```sh
+# From the repository root. The copy includes uncommitted and new source files.
+scratch=$(mktemp -d)
+devdisk claim "$scratch" --kind scratch --owner codex:chains-fix
+copy="$scratch/concordance"
+mkdir "$copy"
+git ls-files -z --cached --others --exclude-standard |
+  rsync -a --from0 --files-from=- ./ "$copy/"
+git -C "$copy" init -q
+sed -i '' 's/if actual != Some(want) {/if false \&\& actual != Some(want) {/' \
+  "$copy/src/chains/runner.rs"
+pressroom run --lane concordance --toolchain rust-1.99.1 --holder codex-chains-fix -- \
+  cargo test --manifest-path "$copy/Cargo.toml" --test interaction_chains
+```
+
+Verification on 12 December stopped before Cargo ran. The scratch copy differed
+in one source file, at the comparison above. Both attempts to acquire the
+MacBook heavy-build slot returned exit 1. The second returned:
 
 ```text
-step 1 ["chain","run",".","--chain","fixture.fail","--format","json"]: "exit: expected 1, actual 0"
+host:mikes-macbook-pro/heavy is held by codex/b9f551, 1h40m left.
 ```
+
+The mutant test result is pending.

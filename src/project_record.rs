@@ -270,6 +270,21 @@ impl UnitResult {
     }
 }
 
+/// The exact selection and input digests recorded by an interaction-chain check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChainRun {
+    pub scope: String,
+    pub selectors: Vec<String>,
+    pub via: String,
+    pub catalog: BTreeMap<String, String>,
+    pub executed: BTreeMap<String, Vec<String>>,
+    pub omitted: Vec<String>,
+    pub worktree_sha256: String,
+    pub index_sha256: String,
+    pub inputs: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
@@ -287,6 +302,8 @@ pub struct Check {
     pub attribution: Attribution,
     pub environment: Environment,
     pub units: Vec<UnitResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_run: Option<Box<ChainRun>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
 }

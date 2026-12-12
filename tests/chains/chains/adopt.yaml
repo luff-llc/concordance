@@ -21,10 +21,9 @@
     - run: [inventory, spec/fixture]
       expect: {result_file: expected/inventory.md}
     - run: [inventory, spec/fixture, --platform, ios, --uncatalogued, --format, json]
-      keep: {platform: "$.platforms[0].platform"}
       expect:
         result_file: expected/inventory-ios-uncatalogued.json
-        json: {"$.platforms[platform={platform}].summary.files_cited": 1}
+        json: {"$.platforms[platform=ios].summary.files_cited": 1}
 
 - id: guide.kit
   proves: [cli.guide]

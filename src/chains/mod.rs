@@ -13,6 +13,8 @@ use std::{
 
 pub mod mutation;
 mod record;
+mod redaction;
+pub use redaction::{diagnostic, redact};
 pub mod runner;
 mod transport;
 
@@ -34,6 +36,8 @@ struct Git {
 pub struct Chain {
     pub id: String,
     pub proves: Vec<String>,
+    #[serde(default = "default_timeout")]
+    timeout: u64,
     #[serde(default)]
     given: Given,
     steps: Vec<Step>,
@@ -45,15 +49,20 @@ pub struct Chain {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Step {
+    /// Deadline for this step in seconds, including MCP startup.
+    timeout: Option<u64>,
     #[serde(rename = "do")]
     action: Option<String>,
     run: Option<Vec<String>>,
     #[serde(rename = "with", default)]
     fields: Map<Value>,
     #[serde(default)]
-    keep: Map<String>,
-    #[serde(default = "empty_object")]
-    expect: Value,
+    keep: Map<JsonPath>,
+    #[serde(default)]
+    expect: ExpectTemplate,
+}
+fn default_timeout() -> u64 {
+    30
 }
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,14 +77,12 @@ struct Expect {
         skip_serializing_if = "Option::is_none"
     )]
     result: Option<Value>,
-    #[serde(default)]
-    json: Map<Value>,
     stdout: Option<Text>,
     stderr: Option<Text>,
     #[serde(default)]
-    files: Map<File>,
-    #[serde(default)]
     unchanged: Vec<String>,
+    #[serde(default)]
+    remains_absent: Vec<String>,
 }
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
@@ -91,42 +98,177 @@ struct Text {
 struct File {
     exists: Option<bool>,
     contains: Option<String>,
-    #[serde(default)]
-    json: Map<Value>,
 }
 static VARIABLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{([a-zA-Z_][a-zA-Z_0-9]*)\}").expect("constant regex"));
+// JSON path syntax is parsed during catalog loading. Captured data can supply a
+// selector value, but never a key, index, or additional path segment.
+#[derive(Debug, Deserialize)]
+#[serde(try_from = "String")]
+struct JsonPath(Vec<Segment>);
+
+#[derive(Debug)]
+enum Segment {
+    Key(String),
+    Index(usize),
+    Select(String, Selector),
+}
+
+#[derive(Debug)]
+enum Selector {
+    Literal(Value),
+    Variable(String),
+}
+
 static SEGMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:\.([\w-]+)|\[([0-9]+)\]|\[([\w-]+)=([^\]]+)\])").expect("constant regex")
+    Regex::new(r"^(?:\.([\w-]+)|\[([0-9]+)\]|\[([\w-]+)=)").expect("constant regex")
 });
+
+impl TryFrom<String> for JsonPath {
+    type Error = &'static str;
+
+    fn try_from(expr: String) -> std::result::Result<Self, Self::Error> {
+        let mut tail = expr
+            .strip_prefix('$')
+            .ok_or("JSON path must start with $")?;
+        let mut segments = Vec::new();
+        while !tail.is_empty() {
+            let c = SEGMENT.captures(tail).ok_or("invalid JSON path segment")?;
+            tail = &tail[c[0].len()..];
+            let segment = if let Some(key) = c.get(1) {
+                Segment::Key(key.as_str().into())
+            } else if let Some(index) = c.get(2) {
+                Segment::Index(
+                    index
+                        .as_str()
+                        .parse()
+                        .map_err(|_| "invalid JSON path index")?,
+                )
+            } else {
+                let selector = if tail.starts_with('"') {
+                    let mut stream = serde_json::Deserializer::from_str(tail).into_iter::<String>();
+                    let value = stream
+                        .next()
+                        .and_then(|v| v.ok())
+                        .ok_or("invalid quoted selector")?;
+                    tail = tail[stream.byte_offset()..]
+                        .strip_prefix(']')
+                        .ok_or("expected ]")?;
+                    Selector::Literal(Value::String(value))
+                } else {
+                    let (value, rest) = tail.split_once(']').ok_or("expected ]")?;
+                    tail = rest;
+                    if value.is_empty() {
+                        return Err("empty selector value");
+                    }
+                    if let Some(name) = variable_name(value) {
+                        Selector::Variable(name.into())
+                    } else {
+                        if value.contains(['{', '}', '[']) {
+                            return Err("use a whole variable or quote a literal selector value");
+                        }
+                        Selector::Literal(
+                            serde_json::from_str(value)
+                                .unwrap_or_else(|_| Value::String(value.into())),
+                        )
+                    }
+                };
+                Segment::Select(c[3].to_owned(), selector)
+            };
+            segments.push(segment);
+        }
+        Ok(Self(segments))
+    }
+}
+
+impl JsonPath {
+    fn lookup<'a>(
+        &self,
+        mut value: Option<&'a Value>,
+        vars: &Map<Value>,
+    ) -> Result<Option<&'a Value>> {
+        for segment in &self.0 {
+            value = match segment {
+                Segment::Key(key) => value.and_then(|v| v.get(key)),
+                Segment::Index(index) => value.and_then(|v| v.get(index)),
+                Segment::Select(key, selector) => {
+                    let needle = match selector {
+                        Selector::Literal(v) => v,
+                        Selector::Variable(name) => vars
+                            .get(name)
+                            .ok_or_else(|| format!("unknown variable {{{name}}}"))?,
+                    };
+                    let mut matches = value
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter(|row| row.get(key) == Some(needle));
+                    let found = matches.next();
+                    if matches.next().is_some() {
+                        return Err("ambiguous JSON selector: multiple elements match".into());
+                    }
+                    found
+                }
+            };
+        }
+        Ok(value)
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ExpectTemplate {
+    #[serde(default)]
+    files: Map<Rules>,
+    #[serde(flatten)]
+    rules: Rules,
+}
+
+impl ExpectTemplate {
+    fn get(&self, key: &str) -> Option<&Value> {
+        self.rules.fields.get(key)
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Rules {
+    #[serde(default, deserialize_with = "json_checks")]
+    json: Vec<(JsonPath, Value)>,
+    #[serde(flatten)]
+    fields: serde_json::Map<String, Value>,
+}
+
+fn json_checks<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<(JsonPath, Value)>, D::Error> {
+    Map::<Value>::deserialize(d)?
+        .into_iter()
+        .map(|(expr, want)| {
+            Ok((
+                JsonPath::try_from(expr).map_err(serde::de::Error::custom)?,
+                want,
+            ))
+        })
+        .collect()
+}
+
+impl Rules {
+    fn resolved_fields(&self, vars: &Map<Value>) -> Result<Value> {
+        substitute(&Value::Object(self.fields.clone()), vars)
+    }
+    fn validate(&self, vars: &Map<Value>) -> Result<()> {
+        self.resolved_fields(vars)?;
+        for (path, want) in &self.json {
+            path.lookup(None, vars)?;
+            substitute(want, vars)?;
+        }
+        Ok(())
+    }
+}
+
 fn plain(v: &Value) -> String {
     v.as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| v.to_string())
-}
-fn path<'a>(input: Option<&'a Value>, expr: &str) -> Result<Option<&'a Value>> {
-    let mut value = input;
-    let mut tail = expr
-        .strip_prefix('$')
-        .ok_or("JSON path must start with $")?;
-    while !tail.is_empty() {
-        let c = SEGMENT
-            .captures(tail)
-            .ok_or_else(|| format!("invalid JSON path {expr}"))?;
-        value = if let Some(k) = c.get(1) {
-            value.and_then(|v| v.get(k.as_str()))
-        } else if let Some(i) = c.get(2) {
-            let i = i.as_str().parse::<usize>()?;
-            value.and_then(|v| v.get(i))
-        } else {
-            value.and_then(Value::as_array).and_then(|a| {
-                a.iter()
-                    .find(|x| x.get(&c[3]).is_some_and(|v| plain(v) == c[4]))
-            })
-        };
-        tail = &tail[c[0].len()..];
-    }
-    Ok(value)
 }
 fn substitute(v: &Value, vars: &Map<Value>) -> Result<Value> {
     Ok(match v {
@@ -166,9 +308,6 @@ fn substitute(v: &Value, vars: &Map<Value>) -> Result<Value> {
         v => v.clone(),
     })
 }
-fn empty_object() -> Value {
-    serde_json::json!({})
-}
 pub(crate) fn variable_name(text: &str) -> Option<&str> {
     let c = VARIABLE.captures(text)?;
     if c.get(0)?.as_str() != text {
@@ -177,6 +316,61 @@ pub(crate) fn variable_name(text: &str) -> Option<&str> {
     Some(c.get(1)?.as_str())
 }
 impl Chain {
+    fn fixture_dir(&self, catalog: &Path) -> Result<Option<PathBuf>> {
+        let Some(fixture) = &self.given.fixture else {
+            return Ok(None);
+        };
+        if fixture.is_absolute() {
+            return Err("given.fixture must be relative to the chain file".into());
+        }
+        let catalog = catalog.canonicalize()?;
+        let root = catalog
+            .ancestors()
+            .find(|p| p.join(".git").exists())
+            .unwrap_or(&catalog);
+        let parent = self
+            .file
+            .parent()
+            .ok_or("missing chain directory")?
+            .canonicalize()?;
+        if !parent.starts_with(root)
+            || parent
+                .strip_prefix(root)?
+                .components()
+                .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+        {
+            return Err(
+                "chain directory must be inside the repository, outside Git metadata".into(),
+            );
+        }
+        let mut dir = parent;
+        for part in fixture.components() {
+            match part {
+                std::path::Component::CurDir => continue,
+                std::path::Component::Normal(name) if !name.eq_ignore_ascii_case(".git") => {
+                    dir.push(name)
+                }
+                std::path::Component::ParentDir if dir != root => {
+                    dir.pop();
+                }
+                _ => {
+                    return Err(
+                        "given.fixture must stay inside the repository, outside Git metadata"
+                            .into(),
+                    )
+                }
+            }
+            if !fs::symlink_metadata(&dir)?.is_dir() {
+                return Err("given.fixture must traverse ordinary directories".into());
+            }
+        }
+        let dir = dir.canonicalize()?;
+        if !dir.starts_with(root) || !dir.is_dir() {
+            return Err("given.fixture must name a directory inside the repository".into());
+        }
+        Ok(Some(dir))
+    }
+
     fn validate(&self, c: &Catalog) -> Result<()> {
         if !crate::schema::valid_record_id(&self.id)
             || self.steps.is_empty()
@@ -192,8 +386,14 @@ impl Chain {
         {
             return Err("given.git.date must be a UTC timestamp (YYYY-MM-DDTHH:MM:SSZ)".into());
         }
-        if self.given.fixture.as_ref().is_some_and(|p| p.is_absolute()) {
-            return Err("given.fixture must be relative to the chain file".into());
+        self.fixture_dir(&c.directory)?;
+        if self
+            .given
+            .clock
+            .as_deref()
+            .is_some_and(|s| crate::tracker::calendar_day(s).is_none())
+        {
+            return Err("given.clock must be a calendar date".into());
         }
         for id in &self.proves {
             if !c.entries.contains_key(id) {
@@ -214,14 +414,15 @@ impl Chain {
                             return Err(format!("{id}: unknown input {key}").into());
                         }
                     }
-                    if s.expect.get("refused").is_some()
-                        && control.argv.is_some()
-                        && control.refusal.is_none()
-                    {
-                        return Err(format!(
-                            "{id}: expects refused, but the control declares no refusal exit codes"
-                        )
-                        .into());
+                    if s.expect.get("refused").is_some() {
+                        let refusal = control.refusal.as_ref();
+                        if control.argv.is_some() && refusal.is_none_or(|r| r.exit.is_empty()) {
+                            return Err(format!("{id}: expects refused, but the control declares no refusal exit codes").into());
+                        }
+                        if control.tool.is_some() && refusal.and_then(|r| r.mcp.as_ref()).is_none()
+                        {
+                            return Err(format!("{id}: expects refused, but the control declares no MCP refusal marker").into());
+                        }
                     }
                     for field in control.inputs.iter().filter(|f| f.required) {
                         if !s.fields.contains_key(&field.name) {
@@ -237,31 +438,20 @@ impl Chain {
                 (None, Some(_)) => {}
                 _ => return Err("step requires one of do or run".into()),
             }
-            substitute(
-                &serde_json::json!([s.run, s.fields, s.expect.get("unchanged")]),
-                &vars,
-            )?;
+            substitute(&serde_json::json!([s.run, s.fields]), &vars)?;
+            s.expect.rules.validate(&vars)?;
+            for (name, rules) in &s.expect.files {
+                substitute(&Value::String(name.clone()), &vars)?;
+                rules.validate(&vars)?;
+            }
             for p in s.keep.values() {
-                let resolved = substitute(&Value::String(p.clone()), &vars)?;
-                path(None, &plain(&resolved))?;
+                p.lookup(None, &vars)?;
             }
             for name in s.keep.keys() {
                 if variable_name(&format!("{{{name}}}")) != Some(name.as_str()) {
                     return Err(format!("invalid keep name {name}").into());
                 }
                 vars.insert(name.clone(), Value::String(name.clone()));
-            }
-            let expect = substitute(&s.expect, &vars)?;
-            let files = expect["files"]
-                .as_object()
-                .into_iter()
-                .flat_map(|o| o.values());
-            for checks in std::iter::once(&expect).chain(files) {
-                if let Some(map) = checks["json"].as_object() {
-                    for p in map.keys() {
-                        path(None, p)?;
-                    }
-                }
             }
         }
         Ok(())
@@ -308,12 +498,12 @@ pub(crate) fn load(c: &Catalog) -> Result<Vec<Chain>> {
             return Err(format!("{}: empty chain file", file.display()).into());
         }
         for mut row in rows {
+            row.file = file.clone();
             row.validate(c)
                 .map_err(|e| format!("{} ({}): {e}", file.display(), row.id))?;
             if !ids.insert(row.id.clone()) {
                 return Err(format!("duplicate chain {}", row.id).into());
             }
-            row.file = file.clone();
             row.digest = format!("{:x}", Sha256::digest(&bytes));
             chains.push(row);
         }
@@ -373,21 +563,52 @@ impl Drop for Temp {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+// Walk the canonical source one directory handle at a time. A rename or
+// symlink swap after validation cannot redirect the copy through a link.
 fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
-    fs::create_dir_all(dst)?;
-    for e in fs::read_dir(src)? {
-        let e = e?;
-        if e.file_name() == ".git" {
+    use cap_fs_ext::ambient_authority;
+    use cap_primitives::fs::{open_ambient_dir, open_dir_nofollow};
+
+    if dst.canonicalize()?.starts_with(src) {
+        return Err("temporary directory is inside the source fixture".into());
+    }
+    let root = src.ancestors().last().ok_or("missing filesystem root")?;
+    let mut dir = open_ambient_dir(root, ambient_authority())?;
+    for part in src.strip_prefix(root)?.components() {
+        dir = open_dir_nofollow(&dir, Path::new(part.as_os_str()))?;
+    }
+    copy_contents(&dir, dst)
+}
+
+fn copy_contents(src: &fs::File, dst: &Path) -> Result<()> {
+    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
+    use cap_primitives::fs::{open_dir_nofollow, read_base_dir, OpenOptions};
+
+    for entry in read_base_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.eq_ignore_ascii_case(".git") {
             return Err("fixtures cannot contain Git metadata; use given.git".into());
         }
-        let dest = dst.join(e.file_name());
-        let t = e.file_type()?;
-        if t.is_dir() {
-            copy_dir(&e.path(), &dest)?
-        } else if t.is_file() {
-            fs::copy(e.path(), dest)?;
+        let dest = dst.join(&name);
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            let dir = open_dir_nofollow(src, Path::new(&name))?;
+            fs::create_dir(&dest)?;
+            copy_contents(&dir, &dest)?;
+        } else if kind.is_file() {
+            let mut options = OpenOptions::new();
+            options.read(true).follow(FollowSymlinks::No).nonblock(true);
+            let mut file = entry.open_with(&options)?;
+            let meta = file.metadata()?;
+            if !meta.is_file() {
+                return Err("unsupported fixture file type".into());
+            }
+            let mut output = fs::File::create_new(dest)?;
+            std::io::copy(&mut file, &mut output)?;
+            output.set_permissions(meta.permissions())?;
         } else {
-            return Err(format!("unsupported fixture file {}", e.path().display()).into());
+            return Err("unsupported fixture file type".into());
         }
     }
     Ok(())
@@ -398,10 +619,10 @@ fn relative(root: &Path, name: &str) -> Result<PathBuf> {
         match part {
             std::path::Component::Normal(x) => dest.push(x),
             std::path::Component::CurDir => continue,
-            _ => return Err(format!("unsafe relative path {name}").into()),
+            _ => return Err("unsafe relative path".into()),
         }
         if dest.is_symlink() {
-            return Err(format!("symlink at {}", dest.display()).into());
+            return Err("symlink in relative path".into());
         }
     }
     Ok(dest)

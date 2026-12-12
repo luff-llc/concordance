@@ -2,6 +2,8 @@ use super::transport::{self, command, Mcp, Observation};
 use super::*;
 use clap::{Args, ValueEnum};
 use serde_json::json;
+use std::io::{self, BufReader, Read};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Via {
@@ -17,18 +19,21 @@ pub enum Format {
 #[derive(Args)]
 pub struct Options {
     pub catalog: PathBuf,
+    /// The subject of literal run steps. The current process still judges their results.
+    #[arg(long, hide = true)]
+    pub(super) run_exe: Option<PathBuf>,
     #[arg(long = "chain")]
     pub chains: Vec<String>,
     #[arg(long, value_enum, default_value = "cli")]
     pub via: Via,
     #[arg(long)]
-    cli: Option<String>,
+    pub(super) cli: Option<String>,
     #[arg(long, allow_hyphen_values = true)]
-    cli_arg: Vec<String>,
+    pub(super) cli_arg: Vec<String>,
     #[arg(long)]
-    mcp: Option<String>,
+    pub(super) mcp: Option<String>,
     #[arg(long, allow_hyphen_values = true)]
-    mcp_arg: Vec<String>,
+    pub(super) mcp_arg: Vec<String>,
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
     #[arg(long)]
@@ -69,42 +74,145 @@ pub(super) struct Row {
 pub(super) struct Run {
     #[serde(skip)]
     pub transport_error: bool,
+    #[serde(serialize_with = "report_label")]
     pub chain: String,
     pub transport: String,
+    #[serde(serialize_with = "report_path")]
     pub file: PathBuf,
     pub sha256: String,
     pub steps: Vec<Row>,
 }
+fn report_path<S: serde::Serializer>(path: &Path, s: S) -> std::result::Result<S::Ok, S::Error> {
+    s.serialize_str(&redact(&path.to_string_lossy()))
+}
+fn report_label<S: serde::Serializer>(label: &str, s: S) -> std::result::Result<S::Ok, S::Error> {
+    s.serialize_str(&redact(label))
+}
+fn value_type(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
 fn check(want: &Value, actual: Option<&Value>, label: &str) -> Result<()> {
     if actual != Some(want) {
+        if matches!(label, "exit" | "ok" | "refused") {
+            return Err(format!(
+                "{label}: expected {want}, actual {}",
+                actual.unwrap_or(&Value::Null)
+            )
+            .into());
+        }
         return Err(format!(
-            "{label}: expected {want}, actual {}",
-            actual
-                .map(Value::to_string)
-                .unwrap_or_else(|| "<missing>".into())
+            "{label} differs (expected {}, observed {})",
+            value_type(want),
+            actual.map(value_type).unwrap_or("missing")
         )
         .into());
     }
     Ok(())
 }
-fn json_checks(actual: &Value, checks: &Map<Value>) -> Result<()> {
-    for (p, want) in checks {
-        check(want, path(Some(actual), p)?, p)?
+
+fn check_paths(actual: &Value, rules: &Rules, vars: &Map<Value>) -> Result<()> {
+    for (path, want) in &rules.json {
+        check(
+            &substitute(want, vars)?,
+            path.lookup(Some(actual), vars)?,
+            "JSON value",
+        )?
     }
     Ok(())
 }
-fn bytes(root: &Path, name: &str) -> Result<Option<Vec<u8>>> {
-    match fs::read(relative(root, name)?) {
-        Ok(v) => Ok(Some(v)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
+
+struct StepFile {
+    file: fs::File,
+    deadline: Instant,
+}
+
+impl Read for StepFile {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if Instant::now() >= self.deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "step timed out"));
+        }
+        self.file.read(buffer)
     }
 }
+
+// Open relative to anchored directory handles, including for post-run files.
+// A replacement link or special file must never redirect or block an assertion.
+fn regular_file(root: &Path, name: &str, deadline: Instant) -> Result<BufReader<StepFile>> {
+    use cap_fs_ext::{ambient_authority, FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
+    use cap_primitives::fs::{open, open_ambient_dir, open_dir_nofollow, OpenOptions};
+
+    let path = relative(root, name)?;
+    let tail = path.strip_prefix(root)?;
+    let mut dir = open_ambient_dir(root, ambient_authority())?;
+    for part in tail.parent().ok_or("missing file name")?.components() {
+        dir = open_dir_nofollow(&dir, Path::new(part.as_os_str()))?;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No).nonblock(true);
+    let file = open(
+        &dir,
+        Path::new(tail.file_name().ok_or("missing file name")?),
+        &options,
+    )?;
+    if !file.metadata()?.is_file() {
+        return Err("file expectation requires a regular file".into());
+    }
+    Ok(BufReader::new(StepFile { file, deadline }))
+}
+
+fn file_digest(root: &Path, name: &str, deadline: Instant) -> Result<Option<[u8; 32]>> {
+    let path = relative(root, name)?;
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let mut hash = Sha256::new();
+    io::copy(&mut regular_file(root, name, deadline)?, &mut hash)?;
+    Ok(Some(hash.finalize().into()))
+}
+
+type Checkpoints = Map<Option<[u8; 32]>>;
+const UNCHANGED: &str =
+    "unchanged requires an existing file with identical bytes before and after the step";
+const REMAINS_ABSENT: &str = "remains_absent requires a missing path before and after the step";
+
+fn prepare(
+    template: &ExpectTemplate,
+    vars: &Map<Value>,
+    cwd: &Path,
+    deadline: Instant,
+) -> Result<(Expect, Checkpoints)> {
+    let e: Expect = serde_json::from_value(template.rules.resolved_fields(vars)?)
+        .map_err(|_| "invalid captured value for a step expectation")?;
+    let mut checkpoints = Map::new();
+    for name in &e.unchanged {
+        let digest = file_digest(cwd, name, deadline)?.ok_or(UNCHANGED)?;
+        checkpoints.insert(name.clone(), Some(digest));
+    }
+    for name in &e.remains_absent {
+        if relative(cwd, name)?.try_exists()? {
+            return Err(REMAINS_ABSENT.into());
+        }
+        checkpoints.insert(name.clone(), None);
+    }
+    Ok((e, checkpoints))
+}
+
 fn expectations(
     e: &Expect,
+    template: &ExpectTemplate,
     a: &Observation,
     cwd: &Path,
-    before: Map<Option<Vec<u8>>>,
+    before: Checkpoints,
+    vars: &Map<Value>,
+    deadline: Instant,
 ) -> Result<()> {
     if let Some(n) = e.exit {
         check(&json!(n), Some(&json!(a.exit)), "exit")?
@@ -115,21 +223,31 @@ fn expectations(
     if let Some(r) = e.refused {
         check(&json!(r), Some(&json!(a.refused)), "refused")?
     }
+    // Negative assertions only distinguish successful operations and declared
+    // refusals. A CLI can separately assert an exact process exit status.
+    if e.exit.is_none() && !a.ok && !a.refused {
+        return Err("unexpected command failure".into());
+    }
     if e.exit.is_none() && e.ok.is_none() && e.refused.is_none() && !a.ok {
-        return Err(format!("expected success, actual {}", json!(a)).into());
+        return Err("expected success, observed refusal".into());
     }
     if let Some(v) = &e.result {
         check(v, Some(&a.result), "result")?
     }
     if let Some(file) = &e.result_file {
-        let data = fs::read_to_string(relative(cwd, file)?)?;
+        let mut data = String::new();
+        regular_file(cwd, file, deadline)?.read_to_string(&mut data)?;
         if file.ends_with(".json") {
-            check(&serde_json::from_str(&data)?, Some(&a.result), file)?
+            check(
+                &serde_json::from_str(&data)?,
+                Some(&a.result),
+                "golden JSON",
+            )?
         } else {
-            check(&json!(data), Some(&json!(a.stdout)), file)?
+            check(&json!(data), Some(&json!(a.stdout)), "golden text")?
         }
     }
-    json_checks(&a.result, &e.json)?;
+    check_paths(&a.result, &template.rules, vars)?;
     for (name, rule, actual) in [
         ("stdout", &e.stdout, &a.stdout),
         ("stderr", &e.stderr, &a.stderr),
@@ -139,7 +257,8 @@ fn expectations(
                 if let Some(p) = pattern {
                     if actual.contains(p) != wanted {
                         return Err(format!(
-                            "{name}: expected contains({p:?}) = {wanted}, actual {actual:?}"
+                            "{name}: substring assertion failed ({} bytes observed)",
+                            actual.len()
                         )
                         .into());
                     }
@@ -147,40 +266,49 @@ fn expectations(
             }
         }
     }
-    for (name, f) in &e.files {
-        let file = relative(cwd, name)?;
+    for (name, rules) in &template.files {
+        let name = plain(&substitute(&json!(name), vars)?);
+        let file = relative(cwd, &name)?;
+        let f: File = serde_json::from_value(rules.resolved_fields(vars)?)
+            .map_err(|_| "invalid captured value for a file expectation")?;
         if let Some(w) = f.exists {
-            check(&json!(w), Some(&json!(file.try_exists()?)), name)?
+            check(
+                &json!(w),
+                Some(&json!(file.try_exists()?)),
+                "file existence",
+            )?
         }
         if let Some(s) = &f.contains {
-            let actual = fs::read_to_string(&file)?;
+            let mut actual = String::new();
+            regular_file(cwd, &name, deadline)?.read_to_string(&mut actual)?;
             if !actual.contains(s) {
-                return Err(format!("{name}: expected to contain {s:?}, actual {actual:?}").into());
+                return Err(
+                    format!("file substring missing ({} bytes observed)", actual.len()).into(),
+                );
             }
         }
-        if !f.json.is_empty() {
-            json_checks(&serde_json::from_slice(&fs::read(file)?)?, &f.json)?
+        if !rules.json.is_empty() {
+            check_paths(
+                &serde_json::from_reader(regular_file(cwd, &name, deadline)?)?,
+                rules,
+                vars,
+            )?
         }
     }
-    for (name, old) in before {
-        if old != bytes(cwd, &name)? {
-            return Err(
-                format!("{name}: expected unchanged bytes, actual contents changed").into(),
-            );
+    for (name, prior) in before {
+        match prior {
+            Some(digest) if file_digest(cwd, &name, deadline)? != Some(digest) => {
+                return Err(UNCHANGED.into())
+            }
+            None if relative(cwd, &name)?.try_exists()? => return Err(REMAINS_ABSENT.into()),
+            _ => {}
         }
     }
     Ok(())
 }
-fn setup(chain: &Chain, cwd: &Path) -> Result<()> {
-    if let Some(f) = &chain.given.fixture {
-        copy_dir(
-            &chain
-                .file
-                .parent()
-                .ok_or("missing chain directory")?
-                .join(f),
-            cwd,
-        )?
+fn setup(chain: &Chain, catalog: &Path, cwd: &Path) -> Result<()> {
+    if let Some(fixture) = chain.fixture_dir(catalog)? {
+        copy_dir(&fixture, cwd)?
     }
     if let Some(g) = &chain.given.git {
         for args in [
@@ -188,7 +316,7 @@ fn setup(chain: &Chain, cwd: &Path) -> Result<()> {
             &["add", "--", "."],
             &["commit", "-q", "--allow-empty", "-m", "Fixture"],
         ] {
-            let mut git = command("git", &[], cwd, None);
+            let mut git = command("git", &[], cwd, None)?;
             git.args(args);
             for role in ["AUTHOR", "COMMITTER"] {
                 for (k, v) in [
@@ -199,35 +327,37 @@ fn setup(chain: &Chain, cwd: &Path) -> Result<()> {
                     git.env(format!("GIT_{role}_{k}"), v);
                 }
             }
-            let out = git.output()?;
-            if !out.status.success() {
-                return Err(String::from_utf8_lossy(&out.stderr).into_owned().into());
+            let out = transport::cli(
+                git,
+                None,
+                None,
+                Instant::now() + Duration::from_secs(chain.timeout),
+            )?;
+            if !out.ok {
+                return Err("fixture Git initialization failed".into());
             }
         }
     }
     Ok(())
 }
-fn run_command(args: &mut Vec<String>, cwd: &Path, clock: Option<&str>) -> Result<Observation> {
+fn run_command(
+    args: &[String],
+    cwd: &Path,
+    clock: Option<&str>,
+    exe: &Path,
+    deadline: Instant,
+) -> Result<Observation> {
     let sub = args[0].clone();
-    if let Some(today) = clock {
-        if matches!(sub.as_str(), "track" | "suite" | "gate-release")
-            && !args
-                .iter()
-                .any(|a| a == "--today" || a.starts_with("--today="))
-        {
-            args.extend(["--today".into(), today.into()])
-        }
-    }
-    let exe = std::env::current_exe()?;
     let mut obs = transport::cli(
         command(
             exe.to_str().ok_or("invalid executable path")?,
             args,
             cwd,
             clock,
-        ),
+        )?,
         None,
         None,
+        deadline,
     )?;
     // Track writes its JSON document to a file. Read the destination reported by the successful command.
     if obs.ok
@@ -236,7 +366,7 @@ fn run_command(args: &mut Vec<String>, cwd: &Path, clock: Option<&str>) -> Resul
             || args.windows(2).any(|a| a == ["--format", "json"]))
     {
         if let Some(file) = obs.stdout.trim_end().strip_prefix("Wrote ") {
-            obs.result = serde_json::from_slice(&fs::read(relative(cwd, file)?)?)?
+            obs.result = serde_json::from_reader(regular_file(cwd, file, deadline)?)?
         }
     }
     Ok(obs)
@@ -244,7 +374,7 @@ fn run_command(args: &mut Vec<String>, cwd: &Path, clock: Option<&str>) -> Resul
 fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result<Run> {
     let temp = Temp::new()?;
     let cwd = &temp.0;
-    setup(chain, cwd)?;
+    setup(chain, &catalog.directory, cwd)?;
     let clock = chain.given.clock.as_deref();
     let mut vars = Map::new();
     let mut mcp = None;
@@ -252,11 +382,8 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
     let mut stopped = false;
     let mut transport_error = false;
     for (i, s) in chain.steps.iter().enumerate() {
-        let mut invocation = s
-            .action
-            .as_deref()
-            .map(Value::from)
-            .unwrap_or_else(|| json!(s.run));
+        let invocation = json!(redact(s.action.as_deref().unwrap_or("run")));
+        let deadline = Instant::now() + Duration::from_secs(s.timeout.unwrap_or(chain.timeout));
         if stopped {
             rows.push(Row {
                 step: i + 1,
@@ -266,27 +393,33 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
             });
             continue;
         }
-        let names: Vec<String> = s
-            .expect
-            .get("unchanged")
-            .map(|names| -> Result<_> { Ok(serde_json::from_value(substitute(names, &vars)?)?) })
-            .transpose()?
-            .unwrap_or_default();
-        let before = names
-            .into_iter()
-            .map(|n| {
-                let b = bytes(cwd, &n)?;
-                Ok((n, b))
-            })
-            .collect::<Result<_>>()?;
+        let (e, before) = match prepare(&s.expect, &vars, cwd, deadline) {
+            Ok(state) => state,
+            Err(error) => {
+                transport_error |= Instant::now() >= deadline;
+                rows.push(Row {
+                    step: i + 1,
+                    invocation,
+                    passed: Some(false),
+                    error: Some(redact(&error.to_string())),
+                });
+                stopped = true;
+                continue;
+            }
+        };
         let observed = (|| -> Result<Observation> {
             Ok(if let Some(run) = &s.run {
-                let mut args: Vec<String> = run
+                let args: Vec<String> = run
                     .iter()
                     .map(|word| substitute(&json!(word), &vars).map(|v| plain(&v)))
                     .collect::<Result<_>>()?;
-                invocation = json!(args);
-                run_command(&mut args, cwd, clock)?
+                run_command(
+                    &args,
+                    cwd,
+                    clock,
+                    o.run_exe.as_deref().ok_or("missing run executable")?,
+                    deadline,
+                )?
             } else {
                 let id = s.action.as_ref().ok_or("missing action")?;
                 let control = catalog.entries[id]
@@ -300,26 +433,31 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
                     let exe = o.cli.as_deref().ok_or("do requires --cli")?;
                     let mut args = o.cli_arg.clone();
                     args.extend(transport::argv(control, &fields)?);
-                    invocation = json!({"exe":exe,"argv":args,"stdin":control.stdin.as_ref().map(|_|&params)});
                     transport::cli(
-                        command(exe, &args, cwd, clock),
+                        command(exe, &args, cwd, clock)?,
                         control.stdin.as_ref().map(|_| &params),
                         control.refusal.as_ref().map(|r| r.exit.as_slice()),
+                        deadline,
                     )?
                 } else {
                     let name = control.tool.as_deref().ok_or("missing MCP tool")?;
-                    invocation = json!({"tool":name,"arguments":params});
                     if mcp.is_none() {
-                        mcp = Some(Mcp::open(command(
-                            o.mcp.as_deref().ok_or("do requires --mcp")?,
-                            &o.mcp_arg,
-                            cwd,
-                            clock,
-                        ))?)
+                        mcp = Some(Mcp::open(
+                            command(
+                                o.mcp.as_deref().ok_or("do requires --mcp")?,
+                                &o.mcp_arg,
+                                cwd,
+                                clock,
+                            )?,
+                            deadline,
+                        )?)
                     }
-                    mcp.as_mut()
-                        .ok_or("missing MCP session")?
-                        .call(name, params)?
+                    mcp.as_mut().ok_or("missing MCP session")?.call(
+                        name,
+                        params,
+                        deadline,
+                        control.refusal.as_ref().and_then(|r| r.mcp.as_ref()),
+                    )?
                 }
             })
         })();
@@ -330,7 +468,7 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
                     step: i + 1,
                     invocation,
                     passed: Some(false),
-                    error: Some(format!("invocation error: {e}")),
+                    error: Some(diagnostic(&format!("invocation error: {e}"))),
                 });
                 transport_error = true;
                 stopped = true;
@@ -338,31 +476,35 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
             }
         };
         let outcome = (|| -> Result<()> {
+            expectations(&e, &s.expect, &a, cwd, before, &vars, deadline)?;
             let captured = s
                 .keep
                 .iter()
-                .map(|(name, p)| -> Result<_> {
-                    let p = plain(&substitute(&json!(p), &vars)?);
-                    Ok((
-                        name.clone(),
-                        path(Some(&a.result), &p)?
-                            .ok_or_else(|| {
-                                format!("keep {name}: expected {p}, actual {}", a.result)
-                            })?
-                            .clone(),
-                    ))
+                .map(|(name, path)| -> Result<_> {
+                    let value = path.lookup(Some(&a.result), &vars)?.ok_or_else(|| {
+                        format!(
+                            "keep {name}: path missing from {} result",
+                            value_type(&a.result)
+                        )
+                    })?;
+                    Ok((name.clone(), value.clone()))
                 })
                 .collect::<Result<Map<_>>>()?;
             vars.extend(captured);
-            let e: Expect = serde_json::from_value(substitute(&s.expect, &vars)?)?;
-            expectations(&e, &a, cwd, before)
+            Ok(())
         })();
+        let outcome = if Instant::now() >= deadline {
+            transport_error = true;
+            Err("invocation error: step timed out".into())
+        } else {
+            outcome
+        };
         let passed = outcome.is_ok();
         rows.push(Row {
             step: i + 1,
             invocation,
             passed: Some(passed),
-            error: outcome.err().map(|e| e.to_string()),
+            error: outcome.err().map(|e| diagnostic(&e.to_string())),
         });
         stopped = !passed;
     }
@@ -376,26 +518,31 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
     })
 }
 pub fn run(mut o: Options) -> Result<bool> {
+    transport::check_depth()?;
+    o.run_exe = Some(match o.run_exe {
+        Some(path) => path.canonicalize()?,
+        None => std::env::current_exe()?,
+    });
     for name in [&mut o.cli, &mut o.mcp].into_iter().flatten() {
-        if Path::new(name).components().count() > 1 {
-            *name = std::path::absolute(&*name)?
-                .to_str()
-                .ok_or("non-UTF8 executable path")?
-                .to_owned();
-        }
+        *name = transport::resolve_executable(name)?
+            .to_str()
+            .ok_or("non-UTF8 executable path")?
+            .to_owned();
     }
-    let catalog = Catalog::load(&o.catalog)?;
+    let mut catalog = Catalog::load(&o.catalog)?;
+    let snapshot = if o.record.is_some() {
+        let before = super::record::snapshot(&catalog, &o)?;
+        catalog = Catalog::load(&o.catalog)?;
+        Some(before)
+    } else {
+        None
+    };
     let chains = &catalog.chains;
     for id in &o.chains {
         if !chains.iter().any(|c| &c.id == id) {
             return Err(format!("unknown chain {id}").into());
         }
     }
-    let snapshot = o
-        .record
-        .as_ref()
-        .map(|_| super::record::snapshot(&o.catalog))
-        .transpose()?;
     let mut runs = Vec::new();
     for c in chains
         .iter()
@@ -432,7 +579,7 @@ pub fn run(mut o: Options) -> Result<bool> {
                 for s in &r.steps {
                     text.push_str(&format!(
                         "{} [{}] step {} {} {}{}\n",
-                        r.chain,
+                        redact(&r.chain),
                         r.transport,
                         s.step,
                         match s.passed {
@@ -451,10 +598,19 @@ pub fn run(mut o: Options) -> Result<bool> {
         }
     }
     if let (Some(dest), Some(snap)) = (&o.record, snapshot) {
-        super::record::write(dest, snap, &runs, &o.who)?
+        super::record::write(
+            dest,
+            snap,
+            &catalog,
+            &o,
+            &runs,
+            o.out.as_deref().map(|p| (p, text.as_bytes())),
+        )?
     }
     if let Some(dest) = &o.out {
-        fs::write(dest, text)?
+        if o.record.is_none() {
+            fs::write(dest, text)?
+        }
     } else {
         print!("{text}")
     }

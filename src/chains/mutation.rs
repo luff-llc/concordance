@@ -1,11 +1,20 @@
 //! Rebuild one edited copy and compare it to a passing baseline.
 use super::*;
 use std::process::Command;
-fn probe(exe: &Path, root: &Path, catalog: &Path, id: &str, extra: &[String]) -> Result<bool> {
-    let output = Command::new(exe)
+fn probe(
+    judge: &Path,
+    subject: &Path,
+    root: &Path,
+    catalog: &Path,
+    id: &str,
+    extra: &[String],
+) -> Result<bool> {
+    let output = Command::new(judge)
         .args(["chain", "run"])
         .arg(catalog)
         .args(["--chain", id, "--format", "json"])
+        .arg("--run-exe")
+        .arg(subject)
         .args(extra)
         .current_dir(root)
         .output()?;
@@ -17,20 +26,42 @@ fn probe(exe: &Path, root: &Path, catalog: &Path, id: &str, extra: &[String]) ->
         .into());
     }
     let runs: Vec<Value> = serde_json::from_slice(&output.stdout)?;
-    let steps = runs
-        .first()
-        .filter(|r| r["chain"] == id)
-        .and_then(|r| r["steps"].as_array())
-        .ok_or("missing chain results")?;
-    if steps.is_empty() {
-        return Err("no steps ran".into());
+    if runs.is_empty() {
+        return Err("missing chain results".into());
     }
-    if let Some(f) = steps.iter().find(|s| s["passed"] == false) {
-        eprintln!("step {} {}: {}", f["step"], f["invocation"], f["error"]);
+    let mut passed = true;
+    for run in &runs {
+        if run["chain"] != id {
+            return Err("unexpected chain in judge report".into());
+        }
+        let rows = run["steps"].as_array().ok_or("invalid judge report")?;
+        if rows.is_empty() {
+            return Err("no steps ran".into());
+        }
+        if let Some(f) = rows.iter().find(|s| s["passed"] == false) {
+            eprintln!("step {}: {}", f["step"], f["error"]);
+        }
+        passed &= rows.iter().all(|row| row["passed"] == true);
     }
-    Ok(output.status.success())
+    if passed != output.status.success() {
+        return Err("judge exit status disagrees with its step report".into());
+    }
+    Ok(passed)
 }
-pub fn mutate(catalog: &Path, id: &str, replace: &str, extra: &[String]) -> Result<bool> {
+pub fn mutate(
+    catalog: &Path,
+    id: &str,
+    replace: &str,
+    judge: Option<&Path>,
+    extra: &[String],
+) -> Result<bool> {
+    let judge = match judge {
+        Some(path) if path.components().count() == 1 => {
+            transport::resolve_executable(path.to_str().ok_or("invalid judge name")?)?
+        }
+        Some(path) => path.canonicalize()?,
+        None => std::env::current_exe()?,
+    };
     let mut parts = replace.splitn(3, ':');
     let filename = parts.next().ok_or("expected FILE:OLD:NEW")?;
     let old = parts
@@ -71,6 +102,8 @@ pub fn mutate(catalog: &Path, id: &str, replace: &str, extra: &[String]) -> Resu
         fs::copy(src, dst)?;
     }
     let path = relative(&temp.0, filename)?;
+    // Fixture containment and nested commands must see the root of this copy.
+    super::record::git(&temp.0, &["init", "-q"])?;
     let src = fs::read_to_string(&path)?;
     if src.matches(old).count() != 1 {
         return Err("OLD must occur exactly once".into());
@@ -82,11 +115,25 @@ pub fn mutate(catalog: &Path, id: &str, replace: &str, extra: &[String]) -> Resu
         None => temp.0.clone(),
     };
     let target = Temp::under(&base)?;
-    if !probe(&build(&temp.0, &target.0)?, &temp.0, &copied, id, extra)? {
+    if !probe(
+        &judge,
+        &build(&temp.0, &target.0)?,
+        &temp.0,
+        &copied,
+        id,
+        extra,
+    )? {
         return Err("baseline chain failed".into());
     }
     fs::write(path, src.replacen(old, new, 1))?;
-    let caught = !probe(&build(&temp.0, &target.0)?, &temp.0, &copied, id, extra)?;
+    let caught = !probe(
+        &judge,
+        &build(&temp.0, &target.0)?,
+        &temp.0,
+        &copied,
+        id,
+        extra,
+    )?;
     println!("{}", if caught { "caught" } else { "survived" });
     Ok(caught)
 }

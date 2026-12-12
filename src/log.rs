@@ -347,6 +347,9 @@ pub fn timestamp_from_unix(seconds: i64) -> String {
 
 /// Now, in UTC, to the second.
 pub fn now() -> String {
+    if let Some(date) = crate::continuous::clock_date() {
+        return format!("{date}T00:00:00Z");
+    }
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

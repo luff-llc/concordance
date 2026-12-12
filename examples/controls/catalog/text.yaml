@@ -9,7 +9,7 @@
       - {name: unit, label: Count by, type: string, choices: [words, characters]}
     argv: [--, {input: text}, {input: unit}]
     tool: count_text
-    refusal: {exit: [3]}
+    refusal: {exit: [3], mcp: {code: refused}}
   states: [ready, running, completed, failed]
   settings: []
   data: {reads: [passage], writes: []}

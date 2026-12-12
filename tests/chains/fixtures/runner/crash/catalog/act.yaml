@@ -7,7 +7,8 @@
     inputs:
       - {name: mode, label: Mode, type: string, choices: [refuse, crash, signal]}
     argv: [--, {input: mode}]
-    refusal: {exit: [3]}
+    tool: act
+    refusal: {exit: [3], mcp: {code: refused}}
   states: [refused]
   settings: []
   data: {reads: [], writes: []}

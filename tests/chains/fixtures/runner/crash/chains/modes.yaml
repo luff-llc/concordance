@@ -18,3 +18,17 @@
     - do: crash.act
       with: {mode: signal}
       expect: {refused: true}
+
+- id: crash.negative-ok
+  proves: [crash.act]
+  steps:
+    - do: crash.act
+      with: {mode: crash}
+      expect: {ok: false}
+
+- id: crash.negative-refused
+  proves: [crash.act]
+  steps:
+    - do: crash.act
+      with: {mode: crash}
+      expect: {refused: false}

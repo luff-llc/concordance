@@ -9,6 +9,8 @@
           fixture.pass  fixture.entry
           fixture.fail  fixture.entry
           fixture.keep  fixture.entry
+          fixture.ambiguous  fixture.entry
+          fixture.missing-file  fixture.entry
 
 - id: runner.pass
   proves: [cli.chains]
@@ -29,10 +31,16 @@
         json:
           "$[0].chain": fixture.fail
           "$[0].steps[0].step": 1
-          "$[0].steps[0].invocation": [entry, ., fixture.entry, --format, json]
+          "$[0].steps[0].invocation": run
           "$[0].steps[0].passed": false
-          "$[0].steps[0].error": '$.id: expected "fixture.wrong", actual "fixture.entry"'
+          "$[0].steps[0].error": "JSON value differs (expected string, observed string)"
           "$[0].steps[1].passed": null
+    - run: [chain, run, ., --chain, fixture.ambiguous, --chain, fixture.missing-file, --format, json]
+      expect:
+        exit: 1
+        json:
+          "$[0].steps[0].error": "ambiguous JSON selector: multiple elements match"
+          "$[1].steps[0].error": "unchanged requires an existing file with identical bytes before and after the step"
 
 - id: runner.validate
   proves: [cli.chains]
@@ -40,6 +48,8 @@
   steps:
     - run: [validate, invalid]
       expect: {exit: 1, stderr: {contains: "(fixture.invalid): unknown entry fixture.unknown"}}
+    - run: [validate, self-capture]
+      expect: {exit: 1, stderr: {contains: "(fixture.self-capture): unknown variable"}}
 
 - id: runner.keep
   proves: [cli.chains]
@@ -51,7 +61,7 @@
         json:
           "$[0].chain": fixture.keep
           "$[0].steps[0].passed": true
-          "$[0].steps[1].invocation": [entry, ., fixture.entry, --format, json]
+          "$[0].steps[1].invocation": run
           "$[0].steps[1].passed": true
 
 - id: runner.refusal-declared
@@ -75,3 +85,32 @@
           "$[1].chain": crash.signal
           "$[1].steps[0].passed": false
           "$[1].steps[0].error": "refused: expected true, actual false"
+
+- id: runner.negative-status
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, crash, --chain, crash.negative-ok, --chain, crash.negative-refused, --cli, ./crash/act.py, --format, json]
+      expect:
+        exit: 1
+        json: {"$[0].steps[0].passed": false, "$[1].steps[0].passed": false}
+
+- id: runner.mcp-crash-is-not-refusal
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, crash, --chain, crash.declared, --chain, crash.crashed, --via, mcp, --mcp, ./crash/server.py, --format, json]
+      expect:
+        exit: 1
+        json:
+          "$[0].steps[0].passed": true
+          "$[1].steps[0].passed": false
+
+- id: runner.clock
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner, clock: "2000-01-01"}
+  steps:
+    - run: [set, ., fixture.entry, --platform, local, --stale, --allow-reformat]
+      expect: {exit: 0}
+    - run: [entry, ., fixture.entry, --format, json]
+      expect: {json: {"$.platforms.local.since_date": "2000-01-01"}}
