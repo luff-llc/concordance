@@ -136,6 +136,9 @@
   steps:
     - run: [chain, list, .]
       expect: {exit: 2, stderr: {contains: "edit file must stay inside the working directory"}}
+    - edit: {file: chains/escape.yaml, replace: "../outside.txt", with: "."}
+    - run: [chain, list, .]
+      expect: {exit: 2, stderr: {contains: "edit file must name a file"}}
 
 - id: runner.crash-is-not-refusal
   proves: [cli.chains]

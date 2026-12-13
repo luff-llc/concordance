@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,12 @@ elif mode == "inspect":
         "fixture/record/untracked.txt": untracked_data,
     }
     lines = {line.strip() for line in check.splitlines()}
+    # Check every digest under these roles, including arguments and interpreters.
+    tool_inputs = {}
+    for name in ("cli-only", "mcp-only", "run-only"):
+        record = (repo / f"{name}.yaml").read_text()
+        roles = re.findall(r"^    (cli|mcp|run)(?:\.[\w.]+)?: ", record, re.MULTILINE)
+        tool_inputs[name] = sorted(set(roles))
     print(json.dumps({
         "digests_match": all(f"{name}: {hashlib.sha256(path.read_bytes()).hexdigest()}" in lines
                              for name, path in expected.items()),
@@ -51,6 +58,7 @@ elif mode == "inspect":
         "remote_is_public": "repository: https://example.invalid/studio/fixture.git" in lines
                             and "synthetic-password" not in check and "synthetic-query" not in check,
         "arguments_are_private": "synthetic-private-argument" not in check + report,
+        "tool_inputs": tool_inputs,
     }))
 elif mode == "edit":
     ignored_data.write_text("changed by the recorded step\n")

@@ -445,13 +445,17 @@ impl Chain {
                 ) {
                     return Err("edit requires content, or replace with with".into());
                 }
-                if Path::new(&edit.file).components().any(|part| {
+                let path = Path::new(&edit.file);
+                if path.components().any(|part| {
                     !matches!(
                         part,
                         std::path::Component::Normal(_) | std::path::Component::CurDir
                     )
                 }) {
                     return Err("edit file must stay inside the working directory".into());
+                }
+                if path.file_name().is_none() {
+                    return Err("edit file must name a file".into());
                 }
                 substitute(
                     &serde_json::json!([edit.file, edit.content, edit.replace, edit.with]),

@@ -11,12 +11,21 @@ pub enum Via {
     Mcp,
     Both,
 }
+impl Via {
+    fn transports(self) -> &'static [&'static str] {
+        match self {
+            Self::Cli => &["cli"],
+            Self::Mcp => &["mcp"],
+            Self::Both => &["cli", "mcp"],
+        }
+    }
+}
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Format {
     Text,
     Json,
 }
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub struct Options {
     pub catalog: PathBuf,
     /// The subject of literal run steps. The current process still judges their results.
@@ -44,7 +53,7 @@ pub struct Options {
     pub(super) who: Attribution,
 }
 /// Who ran the chains, written into a `--record` check.
-#[derive(Args, Default)]
+#[derive(Args, Clone, Default)]
 pub(super) struct Attribution {
     /// The member or agent that ran the chains (the record's author id). Required with --record.
     #[arg(long)]
@@ -432,17 +441,26 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
             });
             continue;
         }
+        let finish = |outcome: Result<()>, invocation_failed: bool| {
+            let timed_out = Instant::now() >= deadline;
+            transport_error |= invocation_failed || timed_out;
+            let error = if timed_out {
+                Some("invocation error: step timed out".to_owned())
+            } else {
+                outcome.err().map(|e| diagnostic(&e.to_string()))
+            };
+            stopped = error.is_some();
+            rows.push(Row {
+                step: i + 1,
+                invocation,
+                passed: Some(!stopped),
+                error,
+            });
+        };
         let (e, before) = match prepare(&s.expect, &vars, cwd, deadline) {
             Ok(state) => state,
             Err(error) => {
-                transport_error |= Instant::now() >= deadline;
-                rows.push(Row {
-                    step: i + 1,
-                    invocation,
-                    passed: Some(false),
-                    error: Some(diagnostic(&error.to_string())),
-                });
-                stopped = true;
+                finish(Err(error), false);
                 continue;
             }
         };
@@ -458,13 +476,7 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
                 };
                 expectations(&e, &s.expect, &edited, cwd, before, &vars, deadline)
             });
-            stopped = outcome.is_err();
-            rows.push(Row {
-                step: i + 1,
-                invocation,
-                passed: Some(outcome.is_ok()),
-                error: outcome.err().map(|e| diagnostic(&e.to_string())),
-            });
+            finish(outcome, false);
             continue;
         }
         let observed = (|| -> Result<Observation> {
@@ -519,14 +531,7 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
         let a = match observed {
             Ok(a) => a,
             Err(e) => {
-                rows.push(Row {
-                    step: i + 1,
-                    invocation,
-                    passed: Some(false),
-                    error: Some(diagnostic(&format!("invocation error: {e}"))),
-                });
-                transport_error = true;
-                stopped = true;
+                finish(Err(format!("invocation error: {e}").into()), true);
                 continue;
             }
         };
@@ -548,20 +553,7 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
             vars.extend(captured);
             Ok(())
         })();
-        let outcome = if Instant::now() >= deadline {
-            transport_error = true;
-            Err("invocation error: step timed out".into())
-        } else {
-            outcome
-        };
-        let passed = outcome.is_ok();
-        rows.push(Row {
-            step: i + 1,
-            invocation,
-            passed: Some(passed),
-            error: outcome.err().map(|e| diagnostic(&e.to_string())),
-        });
-        stopped = !passed;
+        finish(outcome, false);
     }
     temp.remove()
         .map_err(|e| format!("could not remove chain working directory ({})", e.kind()))?;
@@ -577,8 +569,8 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
 /// `[controls]` in catalog.toml: a path is relative to the catalog's repository.
 fn declared_executable(catalog: &Path, role: &str, name: &str) -> Result<String> {
     let path = Path::new(name);
-    if path.components().count() == 1 && !name.starts_with('.') {
-        return Ok(name.into());
+    if matches!(name, "" | "." | "..") {
+        return Err(format!("[controls] {role} requires an executable name").into());
     }
     if path.components().any(|c| {
         !matches!(
@@ -588,19 +580,39 @@ fn declared_executable(catalog: &Path, role: &str, name: &str) -> Result<String>
     }) {
         return Err(format!("[controls] {role} must be relative to the repository").into());
     }
+    if !name.contains(std::path::is_separator) {
+        return Ok(name.into());
+    }
     let exe = source_root(&catalog.canonicalize()?).join(path);
     if !exe.is_file() {
         return Err(format!("[controls] {role} {name} not found; build it first").into());
     }
     Ok(exe.to_str().ok_or("non-UTF8 executable path")?.to_owned())
 }
-pub fn run(mut o: Options) -> Result<bool> {
-    transport::check_depth()?;
-    o.run_exe = Some(match o.run_exe {
-        Some(path) => path.canonicalize()?,
-        None => std::env::current_exe()?,
-    });
-    let mut catalog = Catalog::load(&o.catalog)?;
+fn prepare_run<'a>(catalog: &'a Catalog, o: &mut Options) -> Result<Vec<&'a Chain>> {
+    for id in &o.chains {
+        if !catalog.chains.iter().any(|c| &c.id == id) {
+            return Err(format!("unknown chain {id}").into());
+        }
+    }
+    let chains: Vec<_> = catalog
+        .chains
+        .iter()
+        .filter(|c| o.chains.is_empty() || o.chains.contains(&c.id))
+        .collect();
+    if chains.is_empty() {
+        return Err("no chains to run".into());
+    }
+    let mut steps = chains.iter().flat_map(|c| &c.steps);
+    let has_controls = steps.clone().any(|s| s.action.is_some());
+    o.run_exe = if steps.any(|s| s.run.is_some()) {
+        Some(match &o.run_exe {
+            Some(path) => path.canonicalize()?,
+            None => std::env::current_exe()?,
+        })
+    } else {
+        None
+    };
     let declared = &catalog.config.controls;
     for (role, exe, args, from, from_args) in [
         (
@@ -618,6 +630,10 @@ pub fn run(mut o: Options) -> Result<bool> {
             &declared.mcp_args,
         ),
     ] {
+        if !has_controls || !o.via.transports().contains(&role) {
+            *exe = None;
+            continue;
+        }
         // A flag replaces the catalog's executable and its arguments.
         if let (None, Some(name)) = (&exe, from) {
             *exe = Some(declared_executable(&catalog.directory, role, name)?);
@@ -625,56 +641,43 @@ pub fn run(mut o: Options) -> Result<bool> {
                 args.clone_from(from_args);
             }
         }
-        if let Some(name) = exe {
-            *name = transport::resolve_executable(name)?
-                .to_str()
-                .ok_or("non-UTF8 executable path")?
-                .to_owned();
-        }
+        let name = exe.as_mut().ok_or_else(|| {
+            format!("missing --{role} executable (or [controls] {role} in catalog.toml)")
+        })?;
+        *name = transport::resolve_executable(name)?
+            .to_str()
+            .ok_or("non-UTF8 executable path")?
+            .to_owned();
     }
+    Ok(chains)
+}
+
+pub fn run(mut o: Options) -> Result<bool> {
+    transport::check_depth()?;
+    let mut catalog = Catalog::load(&o.catalog)?;
     let snapshot = if o.record.is_some() {
-        let before = super::record::snapshot(&catalog, &o)?;
+        // Snapshot the same selection and tool inputs that execution will resolve
+        // from the catalog reloaded inside the recording window.
+        let mut initial = o.clone();
+        prepare_run(&catalog, &mut initial)?;
+        let before = super::record::snapshot(&catalog, &initial)?;
         catalog = Catalog::load(&o.catalog)?;
         Some(before)
     } else {
         None
     };
-    let chains = &catalog.chains;
-    for id in &o.chains {
-        if !chains.iter().any(|c| &c.id == id) {
-            return Err(format!("unknown chain {id}").into());
-        }
-    }
     let mut runs = Vec::new();
-    for c in chains
-        .iter()
-        .filter(|c| o.chains.is_empty() || o.chains.contains(&c.id))
-    {
+    for c in prepare_run(&catalog, &mut o)? {
         let transports: &[&str] = if c.steps.iter().all(|s| s.action.is_none()) {
             &["cli"]
         } else {
-            match o.via {
-                Via::Cli => &["cli"],
-                Via::Mcp => &["mcp"],
-                Via::Both => &["cli", "mcp"],
-            }
+            o.via.transports()
         };
         for via in transports {
-            if c.steps.iter().any(|s| s.action.is_some())
-                && ((*via == "cli" && o.cli.is_none()) || (*via == "mcp" && o.mcp.is_none()))
-            {
-                return Err(format!(
-                    "missing --{via} executable (or [controls] {via} in catalog.toml)"
-                )
-                .into());
-            }
             runs.push(
                 run_chain(&catalog, c, via, &o).map_err(|e| format!("{} [{via}]: {e}", c.id))?,
             );
         }
-    }
-    if runs.is_empty() {
-        return Err("no chains to run".into());
     }
     let mut text = String::new();
     match o.format {
@@ -729,4 +732,45 @@ pub fn run(mut o: Options) -> Result<bool> {
     Ok(runs
         .iter()
         .all(|r| r.steps.iter().all(|s| s.passed == Some(true))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::FromArgMatches;
+
+    #[test]
+    fn declared_executable_distinguishes_names_from_paths() -> Result<()> {
+        let catalog = Path::new("tests/chains");
+        assert_eq!(declared_executable(catalog, "cli", ".probe")?, ".probe");
+        for invalid in ["", ".", "..", "missing-probe/"] {
+            assert!(
+                declared_executable(catalog, "cli", invalid).is_err(),
+                "{invalid:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn expired_edit_reports_invocation_timeout() -> Result<()> {
+        let args = Options::augment_args(clap::Command::new("run"))
+            .get_matches_from(["run", "tests/chains/fixtures/runner/edit"]);
+        let options = Options::from_arg_matches(&args)?;
+        let mut catalog = Catalog::load(&options.catalog)?;
+        let mut chain = catalog
+            .chains
+            .pop()
+            .expect("fixture contains an edit chain");
+        // Expire the loaded step immediately without depending on filesystem speed.
+        chain.steps[0].timeout = Some(0);
+        let report = run_chain(&catalog, &chain, "cli", &options)?;
+        assert!(report.transport_error);
+        assert_eq!(report.steps[0].passed, Some(false));
+        assert_eq!(
+            report.steps[0].error.as_deref(),
+            Some("invocation error: step timed out")
+        );
+        Ok(())
+    }
 }

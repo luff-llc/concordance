@@ -254,8 +254,7 @@ fn ready<T>(_: &T, _: bool) -> io::Result<bool> {
     target_os = "linux",
     target_os = "freebsd",
     target_os = "dragonfly",
-    target_os = "netbsd",
-    target_os = "openbsd"
+    target_os = "netbsd"
 ))]
 fn exited(process: &mut Process) -> io::Result<bool> {
     #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
@@ -285,8 +284,6 @@ fn exited(process: &mut Process) -> io::Result<bool> {
     const WAIT_FLAGS: (IdType, i32, i32) = (0, 16, 8);
     #[cfg(target_os = "netbsd")]
     const WAIT_FLAGS: (IdType, i32, i32) = (1, 0x20, 0x00010000);
-    #[cfg(target_os = "openbsd")]
-    const WAIT_FLAGS: (IdType, i32, i32) = (2, 4, 0x10);
     let (p_pid, w_exited, w_nowait) = WAIT_FLAGS;
     let mut info = SigInfo {
         signo: 0,
@@ -311,8 +308,7 @@ fn exited(process: &mut Process) -> io::Result<bool> {
     target_os = "linux",
     target_os = "freebsd",
     target_os = "dragonfly",
-    target_os = "netbsd",
-    target_os = "openbsd"
+    target_os = "netbsd"
 )))]
 fn exited(process: &mut Process) -> io::Result<bool> {
     if process.child.try_wait()?.is_some() {

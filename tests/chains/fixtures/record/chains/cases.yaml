@@ -17,7 +17,18 @@
   steps:
     - do: record.probe
       with: {mode: inspect}
-      expect: {result: {digests_match: true, git_path_matches: true, remote_is_public: true, arguments_are_private: true}}
+      expect:
+        result:
+          digests_match: true
+          git_path_matches: true
+          remote_is_public: true
+          arguments_are_private: true
+          tool_inputs: {cli-only: [cli], mcp-only: [mcp], run-only: [run]}
+
+- id: record.run-only
+  proves: [record.probe]
+  steps:
+    - run: [--version]
 
 - id: record.edit
   proves: [record.probe]

@@ -16,6 +16,14 @@
     - run: [chain, run, record, --chain, record.sample, --via, both, --cli, ./record/ignored-probe, --mcp, ./runner/crash/server.py, --record, sample.yaml, --by, fixture-checker, --format, json, --out, sample.json]
       expect:
         files: {sample.yaml: {contains: "scope: partial"}}
+    # The catalog is nested below the Git root. Only the declared CLI exists.
+    - run: [chain, run, record, --chain, record.sample, --via, cli, --record, cli-only.yaml, --by, fixture-checker]
+      expect: {files: {cli-only.yaml: {contains: "cli.invocation:"}}}
+    - edit: {file: record/catalog.toml, replace: "record/probe.py", with: "record/missing.py"}
+    - run: [chain, run, record, --chain, record.sample, --via, mcp, --mcp, ./runner/crash/server.py, --record, mcp-only.yaml, --by, fixture-checker]
+      expect: {files: {mcp-only.yaml: {contains: "mcp.invocation:"}}}
+    # Both controls are missing. Even an explicit, existing CLI is unused.
+    - run: [chain, run, record, --chain, record.run-only, --via, both, --cli, ./record/probe.py, --record, run-only.yaml, --by, fixture-checker]
     - run: [chain, run, record, --chain, record.inspect, --cli, ./record/probe.py]
     - run: [chain, run, record, --chain, record.edit, --cli, ./record/probe.py, --record, changed.yaml, --by, fixture-checker]
       expect:

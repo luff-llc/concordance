@@ -3,3 +3,7 @@ local = "."
 [report]
 baseline = "local"
 target = "local"
+
+[controls]
+cli = "record/probe.py"
+mcp = "runner/crash/missing.py"
