@@ -53,6 +53,9 @@ pub struct Grant {
 #[serde(untagged, deny_unknown_fields)]
 pub enum Argument {
     Literal(String),
+    /// `{flag: --copy, input: copy}`: the flag and the value, or neither when an
+    /// optional input is not given.
+    Flag { flag: String, input: String },
     Field { input: String },
     Shared { r#use: SharedArgument },
 }
@@ -102,7 +105,7 @@ impl Control {
                 .argv
                 .iter()
                 .flatten()
-                .any(|arg| matches!(arg, Argument::Shared { .. }))
+                .any(|arg| matches!(arg, Argument::Shared { .. } | Argument::Flag { .. }))
     }
 
     pub(crate) fn validate(&self, entry: &str, report: &mut ValidationReport) {
@@ -156,8 +159,14 @@ impl Control {
                             .any(|field| field.name == *input && !field.required)
                         {
                             error(format!(
-                                "optional input {input} cannot be a positional argument"
+                                "optional input {input} cannot be a positional argument; use {{flag, input}}"
                             ));
+                        }
+                        used.insert(input);
+                    }
+                    Argument::Flag { input, .. } => {
+                        if !names.contains(input) {
+                            error(format!("argv references unknown input {input}"));
                         }
                         used.insert(input);
                     }

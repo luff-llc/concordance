@@ -69,6 +69,10 @@ def command_args(control, fields):
             argv.append(item)
         elif "use" in item:
             argv.append(control["tool"])
+        elif "flag" in item:
+            if item["input"] in fields:
+                value = fields[item["input"]]
+                argv += [item["flag"], json.dumps(value) if isinstance(value, bool) else str(value)]
         else:
             value = fields[item["input"]]
             argv.append(json.dumps(value) if isinstance(value, bool) else str(value))

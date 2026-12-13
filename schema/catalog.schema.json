@@ -59,6 +59,9 @@
             {"type": "string"},
             {"type": "object", "required": ["input"], "additionalProperties": false,
              "properties": {"input": {"$ref": "#/$defs/text"}}},
+            {"type": "object", "required": ["flag", "input"], "additionalProperties": false,
+             "description": "The flag and the input's value, or neither when an optional input is not given.",
+             "properties": {"flag": {"$ref": "#/$defs/text"}, "input": {"$ref": "#/$defs/text"}}},
             {"type": "object", "required": ["use"], "additionalProperties": false,
              "properties": {"use": {"enum": ["tool"]}}}
           ]}

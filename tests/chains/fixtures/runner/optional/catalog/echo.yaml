@@ -1,0 +1,20 @@
+- id: optional.echo
+  title: Echo with an optional input
+  summary: Leave an optional input and its flag out of the argument vector when a step does not give it.
+  surfaces: [cli]
+  interactions: [{trigger: Submit a word, result: See the arguments}]
+  control:
+    inputs:
+      - {name: word, label: Word, type: string}
+      - {name: copy, label: Copy, type: string, required: false}
+    argv: [echo, --word, {input: word}, {flag: --copy, input: copy}]
+  states: [ready]
+  settings: []
+  data: {reads: [], writes: []}
+  copy: []
+  accessibility: {label: Echo, identifier: optional.echo, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: No copy, when: Echo a word, then: The arguments have no --copy}]

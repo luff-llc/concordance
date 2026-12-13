@@ -104,6 +104,14 @@
     - run: [chain, run, crash, --chain, crash.declared, --cli, /usr/bin/true, --format, json]
       expect: {exit: 1, json: {"$[0].steps[0].error": "refused: expected true, actual false"}}
 
+# An optional input that a step does not give drops out of argv with its flag.
+- id: runner.optional-input
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, optional, --format, json]
+      expect: {exit: 0, json: {"$[0].steps[0].passed": true, "$[0].steps[1].passed": true}}
+
 - id: runner.crash-is-not-refusal
   proves: [cli.chains]
   given: {fixture: fixtures/runner}

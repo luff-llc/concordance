@@ -286,14 +286,20 @@ pub(super) fn argv(control: &Control, fields: &Map<Value>) -> Result<Vec<String>
         .ok_or("control has no CLI binding")?
         .iter()
         .map(|a| match a {
-            Argument::Literal(s) => Ok(s.clone()),
-            Argument::Shared { .. } => control.tool.clone().ok_or_else(|| "missing tool".into()),
+            Argument::Literal(s) => Ok(vec![s.clone()]),
+            Argument::Shared { .. } => Ok(vec![control.tool.clone().ok_or("missing tool")?]),
             Argument::Field { input } => fields
                 .get(input)
-                .map(plain)
+                .map(|v| vec![plain(v)])
                 .ok_or_else(|| format!("missing input {input}").into()),
+            // Validation requires every required input, so an absent one is optional.
+            Argument::Flag { flag, input } => Ok(fields
+                .get(input)
+                .map(|v| vec![flag.clone(), plain(v)])
+                .unwrap_or_default()),
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()
+        .map(|words| words.concat())
 }
 pub(super) struct Mcp {
     process: Process,
