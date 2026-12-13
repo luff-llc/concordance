@@ -234,23 +234,186 @@ applicable transports uses the `interaction-chains` claim. A subset uses
 
 ## Five CLI journeys
 
-Counts include the Rust test attribute and closing brace, or the YAML chain ID
-through its final expectation. Shared helpers, fixtures and golden files are
-excluded on both sides. Each row ran against a passing baseline and then a source
-copy with one fault. The original Rust test ran against that same edited copy.
+On 13 December 2026, both the original chain and its Rust twin caught each of
+the five faults from 6 December. The clean debug build at `da5c97a` judged an
+unmodified baseline and then a rebuilt subject. Each Rust test also passed in
+a separate source copy before the identical replacement made it fail. Every
+`caught` below exited 0. Every Rust failure ran one named test and exited 101.
+An empty NEW removes the matched text.
 
-| Original Rust test | Rust lines | Chain ID | YAML lines | Fault caught by both |
-| --- | ---: | --- | ---: | --- |
-| `init_dry_run_plans_without_writing` | 9 | `init.preview` | 6 | Yes — dropped Android detection |
-| `init_skips_build_and_dependency_folders` | 13 | `init.ignore-generated` | 8 | Yes — scanned node_modules and detected a spurious web platform |
-| `inventory_markdown_and_json` | 25 | `inventory.formats` | 11 | Yes — zeroed the cited-file count |
-| `guide_prints_the_kit` | 5 | `guide.kit` | 6 | Yes — changed the guide's Layout heading |
-| `report_rejects_unknown_references` | 23 | `log.reject-references` | 16 | Yes — removed the unknown-issue diagnostic |
+**Removed 13 Dec 2026.** With the evidence above and a read-only Gemini 4 Neon
+review (it found one Medium gap, closed below), the five Rust tests were deleted;
+their chains are now the only check of this behaviour. The gap: the Rust test ran
+`log verified` with `CONCORDANCE_ACTOR` set, proving `--by` is required even when
+an actor is known. Chains run with a cleared environment, so `log.reject-references`
+now writes a repo-local `user.name` before that step. The mutant
+`src/log.rs:if args.by.is_none() {:if by == "unknown" {`, which the old chain
+missed, is caught at step 5 by `chain mutate --judge`.
 
-```sh
-concordance chain mutate tests/chains --chain guide.kit \
-  --replace 'src/adopt.rs:## Layout:## Other'
+| Original Rust test | Chain | Fault (`FILE:OLD:NEW`) | Chain caught (clean judge) | Rust test failed | Coverage gap or fix |
+| --- | --- | --- | --- | --- | --- |
+| `init_dry_run_plans_without_writing` | `init.preview` | `src/adopt.rs:.chain(detect_android(repo, files)):` | Yes, step 1 | Yes, plan golden | All assertions covered. |
+| `init_skips_build_and_dependency_folders` | `init.ignore-generated` | `src/inventory.rs:"node_modules",:` | Yes, step 1 | Yes, spurious web platform | Added both stdout goldens to catch invalid UTF-8. |
+| `inventory_markdown_and_json` | `inventory.formats` | `src/inventory.rs:count(&files):0` | Yes, step 1 | Yes, Markdown golden | Added exact JSON stdout and an independent check of every listed file's empty `cited_by`. |
+| `guide_prints_the_kit` | `guide.kit` | `src/adopt.rs:## Layout:## Other` | Yes, step 1 | Yes, guide golden | All assertions covered. |
+| `report_rejects_unknown_references` | `log.reject-references` | `src/log.rs:known_issue(&writer, "fixed", &issue)?;:` | Yes, step 3 | Yes, missing `not an issue` diagnostic | Added a check for replacement characters on each stderr stream. |
+
+The updated chains caught all three re-run mutants at the same steps. The five
+clean chains passed all 11 steps. The full Rust suite passed 318 tests, and
+Clippy and rustfmt passed.
+
+The original Rust/YAML line counts on 6 December were 9/6, 13/8, 25/11, 5/6
+and 23/16 in table order, excluding shared helpers and fixtures.
+
+### What the assertions cover
+
+- Both preview tests require success, stdout matching `init-dry-run.txt` including its final newline, and an absent `repo/spec` after the dry run. The golden also covers the Rust helper's UTF-8 requirement.
+- Both generated-folder tests require successful init and inventory commands, no `web` in the init plan, and no `build.ignored` in the inventory. Rust also requires valid UTF-8 for each stdout. The original substring checks accepted malformed bytes that the runner decodes as U+FFFD. The added text goldens establish both output streams in full.
+- Both inventory format tests require two successful commands and the complete Markdown golden. Rust also checks the exact JSON text, parses it, requires `platforms[0].files` to be an array, requires every file's `cited_by` to be an empty array, and checks `summary.files_cited == 1`. The original JSON golden compared parsed values, so it accepted changes to whitespace, key order and the final newline. Renaming the shared golden from `.json` to `.json.txt` preserves its bytes and makes the runner compare raw stdout. The filename is the only Rust test edit. The JSON expectations require a parsed iOS platform and a cited-file count of one. They now independently compare the entire three-record files array, checking its length, order, paths, areas and each empty `cited_by`. The filtered output has one platform, iOS.
+- Both guide tests require success and exact UTF-8 stdout matching `guide.md`, including the Layout heading and final newline.
+- Both log tests check five failed commands and five stderr substrings, in order. An unknown entry produces `unknown entry`, an undeclared platform produces `unconfigured platform`, fixing a missing issue produces `not an issue`, verification without a reviewer mentions `--by`, and an invalid date mentions `--at`. Rust requires valid UTF-8 in each diagnostic. The chain now rejects U+FFFD, which catches invalid bytes after lossy decoding and also rejects a literal replacement character in these ASCII diagnostics. Rust accepts any unsuccessful exit and checks for zero log records at the end. The chain requires exit 1 and an absent `spec/app/tracker/log.jsonl` before and after each command.
+
+The cited-count fault stops at the Markdown golden in both tests. Removing the
+unknown-issue check lets commit resolution run first, so the error mentions
+the invalid commit `abc`. An additional output-only check appended an invalid
+byte to init stdout and log stderr, and compacted the inventory JSON. All nine
+original steps passed. With the new expectations, the judge rejected init at
+step 1, JSON at step 2 and log at step 1.
+
+### Reproduce the measurements
+
+Use a clean worktree at `da5c97a` for the original runs. Start in its root.
+The archive includes the tracked files under `node_modules` that the ignore
+test needs. The clean build reports the actual Pressroom slot in its Cargo JSON
+artifact. The separate Rust target keeps Cargo's embedded fixture and binary
+paths in the scratch copy. On this run the judge was
+`~/.pressroom/lanes/concordance/rust-1.99.1/0/target/debug/concordance`, SHA-256
+`be22eaea00bc8442842a7585b0b2db9ce9bff8ef21d49be198571b3f7eca5431`.
+
+```bash
+set -euo pipefail
+unset CONCORDANCE_BLESS
+scratch=/private/tmp/claude-501/s/553506140724/scratchpad/mut5
+owner=codex:mut5
+lane() { pressroom run --lane concordance --toolchain rust-1.99.1 --holder codex-mut5 -- "$@"; }
+
+devdisk status --need 4G
+mkdir "$scratch"
+devdisk claim "$scratch" --kind scratch --owner "$owner"
+mkdir "$scratch/rust" "$scratch/rust-target"
+devdisk claim "$scratch/rust" --kind scratch --owner "$owner"
+devdisk claim "$scratch/rust-target" --kind build --owner "$owner"
+git archive da5c97a | tar -x -C "$scratch/rust"
+lane cargo build --message-format=json-render-diagnostics > "$scratch/build.jsonl"
+judge=$(python3 -c 'import json,sys; print(next(v["executable"] for v in map(json.loads,sys.stdin) if v.get("executable") and v["target"]["name"]=="concordance"))' < "$scratch/build.jsonl")
+cat > "$scratch/cases" <<'CASES'
+init.preview|adopt|init_dry_run_plans_without_writing|src/adopt.rs:.chain(detect_android(repo, files)):
+init.ignore-generated|adopt|init_skips_build_and_dependency_folders|src/inventory.rs:"node_modules",:
+inventory.formats|adopt|inventory_markdown_and_json|src/inventory.rs:count(&files):0
+guide.kit|adopt|guide_prints_the_kit|src/adopt.rs:## Layout:## Other
+log.reject-references|tracker_log|report_rejects_unknown_references|src/log.rs:known_issue(&writer, "fixed", &issue)?;:
+CASES
+
+mutate() {
+  lane cargo run --locked --bin concordance -- chain mutate tests/chains \
+    --chain "$1" --judge "$judge" --replace "$2"
+}
+rust_test() {
+  lane cargo test --manifest-path "$scratch/rust/Cargo.toml" \
+    --target-dir "$scratch/rust-target" --test "$1" "$2" -- --exact
+}
+
+while IFS='|' read -r id suite name fault; do
+  mutate "$id" "$fault"
+  rust_test "$suite" "$name"
+  python3 - "$scratch/rust" "$fault" <<'PY'
+from pathlib import Path
+import sys
+
+filename, old, new = sys.argv[2].split(":", 2)
+path = Path(sys.argv[1]) / filename
+source = path.read_bytes()
+assert source.count(old.encode()) == 1
+path.write_bytes(source.replace(old.encode(), new.encode(), 1))
+PY
+  rc=0
+  rust_test "$suite" "$name" > "$scratch/$id.log" 2>&1 || rc=$?
+  git show "da5c97a:${fault%%:*}" > "$scratch/rust/${fault%%:*}"
+  test "$rc" -eq 101
+  grep -Fx "test $name ... FAILED" "$scratch/$id.log"
+done < "$scratch/cases"
 ```
+
+With the updated expectations in the worktree, use the same clean judge and
+repeat the three affected chains. Each mutation checks the unmodified baseline
+before it tries the fault.
+
+```bash
+while IFS='|' read -r id suite name fault; do
+  case "$id" in
+    init.ignore-generated|inventory.formats|log.reject-references) mutate "$id" "$fault" ;;
+  esac
+done < "$scratch/cases"
+
+"$judge" chain run tests/chains --chain init.preview --chain init.ignore-generated \
+  --chain inventory.formats --chain guide.kit --chain log.reject-references
+lane cargo test
+lane cargo clippy --all-targets -- -D warnings
+lane cargo fmt --all -- --check
+```
+
+<details>
+<summary>Reproduce the output-only coverage check</summary>
+
+Run this against each version of the chain files before removing the scratch
+directory. The wrapper preserves the real command's exit code.
+
+```bash
+printf '%s\n' "$judge" > "$scratch/judge-path"
+cat > "$scratch/output-probe.py" <<'PY'
+#!/usr/bin/python3
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+judge = Path(__file__).with_name("judge-path").read_text().strip()
+args = sys.argv[1:]
+run = subprocess.run([judge, *args], capture_output=True)
+out, err = run.stdout, run.stderr
+if args[0] == "init":
+    out += b"\xff"
+elif args[0] == "inventory" and args[-2:] == ["--format", "json"]:
+    out = json.dumps(json.loads(out), ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+elif args[0] == "log":
+    err += b"\xff"
+sys.stdout.buffer.write(out)
+sys.stderr.buffer.write(err)
+sys.exit(run.returncode)
+PY
+chmod +x "$scratch/output-probe.py"
+rc=0
+"$judge" chain run tests/chains --chain init.ignore-generated --chain inventory.formats \
+  --chain log.reject-references --run-exe "$scratch/output-probe.py" || rc=$?
+printf 'Exit %s (original 0, updated 1)\n' "$rc"
+```
+
+</details>
+
+Finish the scratch claims after both measurements. On this Mac devdisk's
+exclusion list protects the session scratchpad, so the first finish kept all
+three paths. The remaining commands remove only the `mut5` directory created
+above and close its claims.
+
+```bash
+devdisk finish --owner "$owner" --apply
+if test -d "$scratch"; then
+  rm -r -- "$scratch"
+  devdisk finish --owner "$owner" --apply
+fi
+```
+
+### Mutating chains with command-line options
 
 Options after `--` go to each `chain run`, so chains with `do` steps can be
 mutated. Relative paths resolve against the root of the copy, so a mutated tool

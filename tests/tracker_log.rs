@@ -232,30 +232,6 @@ fn report_writes_a_stable_line_and_unique_ids() {
 }
 
 #[test]
-fn report_rejects_unknown_references() {
-    let repo = Repo::new();
-    let err = failure(repo.run(&["log", "report", "bug", "X", "--entry", "nope.entry"]));
-    assert!(err.contains("unknown entry"), "{err}");
-    let err = failure(repo.run(&["log", "report", "bug", "X", "--platform", "web"]));
-    assert!(err.contains("unconfigured platform"), "{err}");
-    let err = failure(repo.run(&["log", "fixed", "bug.unknown", "--commit", "abc"]));
-    assert!(err.contains("not an issue"), "{err}");
-    let err = failure(repo.run(&["log", "verified", "bug.home-blank", "--evidence", "x"]));
-    assert!(err.contains("--by"), "{err}");
-    let err = failure(repo.run(&[
-        "log",
-        "--at",
-        "yesterday",
-        "reopened",
-        "bug.home-blank",
-        "--reason",
-        "r",
-    ]));
-    assert!(err.contains("--at"), "{err}");
-    assert!(repo.lines().is_empty());
-}
-
-#[test]
 fn actor_defaults() {
     let repo = Repo::new();
     repo.git(

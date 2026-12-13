@@ -1,6 +1,8 @@
 //! `init`, `inventory`, `plan-audit` and `guide` against tests/adopt-fixtures: a tiny
 //! SwiftUI + Compose repository (`repo/`) and its catalog (`spec/fixture`, one entry).
-//! Goldens live in tests/adopt-fixtures/expected; `CONCORDANCE_BLESS=1` rewrites them.
+//! Goldens live in tests/adopt-fixtures/expected; `CONCORDANCE_BLESS=1` rewrites the
+//! plan-audit ones. The init, inventory and guide goldens are checked by the chains in
+//! tests/chains/chains/adopt.yaml and are edited by hand.
 use concordance::Catalog;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,16 +81,6 @@ impl Drop for Temp {
 }
 
 #[test]
-fn init_dry_run_plans_without_writing() {
-    let output = run_in(
-        &fixtures(),
-        &["init", "--repo", "repo", "--app", "fixture", "--dry-run"],
-    );
-    golden("init-dry-run.txt", &stdout(&output));
-    assert!(!fixtures().join("repo/spec").exists());
-}
-
-#[test]
 fn init_writes_a_valid_empty_catalog_and_never_overwrites() {
     let temp = Temp::new();
     let repo = temp.repo();
@@ -157,46 +149,6 @@ fn init_writes_a_valid_empty_catalog_and_never_overwrites() {
     let missing = stdout(&run_in(&repo, &["init", "--app", "fixture"]));
     assert!(missing.contains("- spec/fixture/tracker/"), "{missing}");
     assert!(!repo.join("spec/fixture/tracker").exists());
-}
-
-#[test]
-fn init_skips_build_and_dependency_folders() {
-    let output = stdout(&run_in(
-        &fixtures(),
-        &["init", "--repo", "repo", "--app", "fixture", "--dry-run"],
-    ));
-    assert!(
-        !output.contains("web"),
-        "node_modules must not make a web platform"
-    );
-    let inventory = stdout(&run_in(&fixtures(), &["inventory", "spec/fixture"]));
-    assert!(!inventory.contains("build.ignored"));
-}
-
-#[test]
-fn inventory_markdown_and_json() {
-    let markdown = stdout(&run_in(&fixtures(), &["inventory", "spec/fixture"]));
-    golden("inventory.md", &markdown);
-    let json = stdout(&run_in(
-        &fixtures(),
-        &[
-            "inventory",
-            "spec/fixture",
-            "--platform",
-            "ios",
-            "--uncatalogued",
-            "--format",
-            "json",
-        ],
-    ));
-    golden("inventory-ios-uncatalogued.json", &json);
-    let value: serde_json::Value = serde_json::from_str(&json).expect("json");
-    let files = value["platforms"][0]["files"].as_array().expect("files");
-    assert!(files
-        .iter()
-        .all(|f| f["cited_by"].as_array().is_some_and(Vec::is_empty)));
-    // Summary counts cover everything, not only the listed items.
-    assert_eq!(value["platforms"][0]["summary"]["files_cited"], 1);
 }
 
 #[test]
@@ -275,12 +227,6 @@ fn plan_audit_writes_briefs_once() {
         message.contains("candidates: app, home, player"),
         "{message}"
     );
-}
-
-#[test]
-fn guide_prints_the_kit() {
-    let out = stdout(&run_in(&fixtures(), &["guide", "spec/fixture"]));
-    golden("guide.md", &out);
 }
 
 #[test]
