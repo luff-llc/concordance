@@ -425,9 +425,17 @@ impl Chain {
                     return Err("edit steps take no with or keep".into());
                 }
                 if !s.expect.rules.json.is_empty()
-                    || ["exit", "ok", "refused", "result", "result_file", "stdout", "stderr"]
-                        .iter()
-                        .any(|k| s.expect.get(k).is_some())
+                    || [
+                        "exit",
+                        "ok",
+                        "refused",
+                        "result",
+                        "result_file",
+                        "stdout",
+                        "stderr",
+                    ]
+                    .iter()
+                    .any(|k| s.expect.get(k).is_some())
                 {
                     return Err("edit steps expect only files, unchanged or remains_absent".into());
                 }

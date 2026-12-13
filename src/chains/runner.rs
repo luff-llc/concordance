@@ -172,7 +172,11 @@ fn anchored(
 }
 
 fn regular_file(root: &Path, name: &str, deadline: Instant) -> Result<BufReader<StepFile>> {
-    let file = anchored(root, name, cap_primitives::fs::OpenOptions::new().read(true))?;
+    let file = anchored(
+        root,
+        name,
+        cap_primitives::fs::OpenOptions::new().read(true),
+    )?;
     Ok(BufReader::new(StepFile { file, deadline }))
 }
 
@@ -574,10 +578,12 @@ fn declared_executable(catalog: &Path, role: &str, name: &str) -> Result<String>
     if path.components().count() == 1 && !name.starts_with('.') {
         return Ok(name.into());
     }
-    if path
-        .components()
-        .any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
-    {
+    if path.components().any(|c| {
+        !matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    }) {
         return Err(format!("[controls] {role} must be relative to the repository").into());
     }
     let exe = source_root(&catalog.canonicalize()?).join(path);
@@ -595,8 +601,20 @@ pub fn run(mut o: Options) -> Result<bool> {
     let mut catalog = Catalog::load(&o.catalog)?;
     let declared = &catalog.config.controls;
     for (role, exe, args, from, from_args) in [
-        ("cli", &mut o.cli, &mut o.cli_arg, &declared.cli, &declared.cli_args),
-        ("mcp", &mut o.mcp, &mut o.mcp_arg, &declared.mcp, &declared.mcp_args),
+        (
+            "cli",
+            &mut o.cli,
+            &mut o.cli_arg,
+            &declared.cli,
+            &declared.cli_args,
+        ),
+        (
+            "mcp",
+            &mut o.mcp,
+            &mut o.mcp_arg,
+            &declared.mcp,
+            &declared.mcp_args,
+        ),
     ] {
         // A flag replaces the catalog's executable and its arguments.
         if let (None, Some(name)) = (&exe, from) {

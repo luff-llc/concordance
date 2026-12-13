@@ -55,9 +55,16 @@ pub enum Argument {
     Literal(String),
     /// `{flag: --copy, input: copy}`: the flag and the value, or neither when an
     /// optional input is not given.
-    Flag { flag: String, input: String },
-    Field { input: String },
-    Shared { r#use: SharedArgument },
+    Flag {
+        flag: String,
+        input: String,
+    },
+    Field {
+        input: String,
+    },
+    Shared {
+        r#use: SharedArgument,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
