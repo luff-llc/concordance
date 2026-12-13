@@ -34,7 +34,9 @@ elif mode == "synthetic-private-argument":
 elif mode == "inspect":
     check = (repo / "sample.yaml").read_text()
     report = (repo / "sample.json").read_text()
+    git_exe = Path(shutil.which("git"))
     expected = {
+        "git": git_exe,
         "cli": ignored_tool,
         "mcp": repo / "runner/crash/server.py",
         "fixture/record/probe.py": fixture / "probe.py",
@@ -45,6 +47,7 @@ elif mode == "inspect":
     print(json.dumps({
         "digests_match": all(f"{name}: {hashlib.sha256(path.read_bytes()).hexdigest()}" in lines
                              for name, path in expected.items()),
+        "git_path_matches": f"git-path: {git_exe}" in lines,
         "remote_is_public": "repository: https://example.invalid/studio/fixture.git" in lines
                             and "synthetic-password" not in check and "synthetic-query" not in check,
         "arguments_are_private": "synthetic-private-argument" not in check + report,

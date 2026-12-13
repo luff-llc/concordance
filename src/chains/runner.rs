@@ -408,7 +408,7 @@ fn run_command(
     Ok(obs)
 }
 fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result<Run> {
-    let temp = Temp::outside_source(&catalog.directory)?;
+    let mut temp = Temp::outside_source(&catalog.directory)?;
     let cwd = &temp.0;
     setup(chain, &catalog.directory, cwd)?;
     let clock = chain.given.clock.as_deref();
@@ -563,6 +563,8 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
         });
         stopped = !passed;
     }
+    temp.remove()
+        .map_err(|e| format!("could not remove chain working directory ({})", e.kind()))?;
     Ok(Run {
         transport_error,
         chain: chain.id.clone(),

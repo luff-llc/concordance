@@ -2,10 +2,10 @@
 use super::runner::{Options, Run, Via};
 use super::*;
 use serde_json::json;
-use std::{io, process::Command};
+use std::io;
 
-fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let mut command = Command::new("/usr/bin/git");
+fn git_bytes(git_exe: &Path, dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let (mut command, _) = transport::executable_command(git_exe)?;
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
             command.env_remove(name);
@@ -25,8 +25,8 @@ fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
-pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    Ok(String::from_utf8(git_bytes(dir, args)?)?
+pub(super) fn git(git_exe: &Path, dir: &Path, args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8(git_bytes(git_exe, dir, args)?)?
         .trim_end_matches('\n')
         .to_owned())
 }
@@ -93,6 +93,7 @@ fn repository(remote: &str) -> String {
 #[derive(PartialEq, Eq)]
 pub(super) struct Snapshot {
     root: PathBuf,
+    git_exe: PathBuf,
     repo: String,
     commit: String,
     clean: bool,
@@ -222,8 +223,14 @@ fn tool_inputs(
 
 pub(super) fn snapshot(catalog: &Catalog, options: &Options) -> Result<Snapshot> {
     let dir = &catalog.directory;
-    let root = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?).canonicalize()?;
-    let repo = match git(dir, &["config", "--local", "--get", "remote.origin.url"]) {
+    let git_exe = transport::resolve_executable("git")?;
+    let root =
+        PathBuf::from(git(&git_exe, dir, &["rev-parse", "--show-toplevel"])?).canonicalize()?;
+    let repo = match git(
+        &git_exe,
+        dir,
+        &["config", "--local", "--get", "remote.origin.url"],
+    ) {
         Ok(remote) => repository(&remote),
         Err(_) => format!(
             "local-sha256-{}",
@@ -252,13 +259,7 @@ pub(super) fn snapshot(catalog: &Catalog, options: &Options) -> Result<Snapshot>
     let mut tree = Sha256::new();
     worktree(&root, &root, &fixtures, &mut inputs, &mut tree)?;
     let mut external = BTreeMap::new();
-    tool_inputs(
-        &mut inputs,
-        &mut external,
-        "git",
-        Path::new("/usr/bin/git"),
-        &[],
-    )?;
+    tool_inputs(&mut inputs, &mut external, "git", &git_exe, &[])?;
     tool_inputs(
         &mut inputs,
         &mut external,
@@ -279,10 +280,20 @@ pub(super) fn snapshot(catalog: &Catalog, options: &Options) -> Result<Snapshot>
     }
     Ok(Snapshot {
         repo,
-        commit: git(dir, &["rev-parse", "HEAD"])?,
-        clean: git(&root, &["status", "--porcelain", "--untracked-files=all"])?.is_empty(),
+        commit: git(&git_exe, dir, &["rev-parse", "HEAD"])?,
+        clean: git(
+            &git_exe,
+            &root,
+            &["status", "--porcelain", "--untracked-files=all"],
+        )?
+        .is_empty(),
         tree: format!("{:x}", tree.finalize()),
-        index: digest(&git_bytes(&root, &["ls-files", "-v", "--stage", "-z"])?),
+        index: digest(&git_bytes(
+            &git_exe,
+            &root,
+            &["ls-files", "-v", "--stage", "-z"],
+        )?),
+        git_exe,
         inputs,
         external,
         fixtures,
@@ -482,7 +493,10 @@ pub(super) fn write(
         "environment":{
             "os":std::env::consts::OS,"arch":std::env::consts::ARCH,"runner":"local",
             "clean_worktree":s.clean,
-            "tools":{"concordance":env!("CARGO_PKG_VERSION"),"concordance-sha256":s.inputs["concordance"]}
+            "tools":{
+                "concordance":env!("CARGO_PKG_VERSION"),"concordance-sha256":s.inputs["concordance"],
+                "git-path":redact(s.git_exe.to_str().ok_or("non-UTF-8 Git executable path")?)
+            }
         },
         "chain_run":scope, "units":units
     });

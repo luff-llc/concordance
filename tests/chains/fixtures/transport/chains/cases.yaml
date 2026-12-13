@@ -27,27 +27,11 @@
       with: {mode: verify-cleanup}
       expect: {result: true}
 
-# Five different chains form a finite call graph. The depth check fires before
-# the final leaf, which would otherwise simply print the Concordance version.
+# The integration test also starts this pair at the nesting boundary.
 - id: depth.one
   proves: [transport.probe]
   given: {fixture: ..}
-  steps: [{run: [chain, run, ., --chain, depth.two]}]
-
-- id: depth.two
-  proves: [transport.probe]
-  given: {fixture: ..}
-  steps: [{run: [chain, run, ., --chain, depth.three]}]
-
-- id: depth.three
-  proves: [transport.probe]
-  given: {fixture: ..}
-  steps: [{run: [chain, run, ., --chain, depth.four]}]
-
-- id: depth.four
-  proves: [transport.probe]
-  given: {fixture: ..}
-  steps: [{run: [chain, run, ., --chain, depth.leaf], expect: {exit: 2, stderr: {contains: "chain nesting limit exceeded"}}}]
+  steps: [{run: [chain, run, ., --chain, depth.leaf], expect: {exit: 0}}]
 
 - id: depth.leaf
   proves: [transport.probe]

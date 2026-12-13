@@ -73,13 +73,16 @@ pub fn mutate(
         return Err("replacement is identical".into());
     }
     let catalog = catalog.canonicalize()?;
+    let git_exe = transport::resolve_executable("git")?;
     let root = PathBuf::from(super::record::git(
+        &git_exe,
         &catalog,
         &["rev-parse", "--show-toplevel"],
     )?);
     let temp = Temp::new()?;
     let copied = temp.0.join(catalog.strip_prefix(&root)?);
     let files = super::record::git(
+        &git_exe,
         &root,
         &[
             "ls-files",
@@ -103,7 +106,7 @@ pub fn mutate(
     }
     let path = relative(&temp.0, filename)?;
     // Fixture containment and nested commands must see the root of this copy.
-    super::record::git(&temp.0, &["init", "-q"])?;
+    super::record::git(&git_exe, &temp.0, &["init", "-q"])?;
     let src = fs::read_to_string(&path)?;
     if src.matches(old).count() != 1 {
         return Err("OLD must occur exactly once".into());

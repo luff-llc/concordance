@@ -592,7 +592,7 @@ pub fn coverage(c: &Catalog) -> Result<String> {
     Ok(text)
 }
 
-struct Temp(PathBuf);
+struct Temp(PathBuf, Option<fs::File>);
 impl Temp {
     fn new() -> Result<Self> {
         Self::under(&std::env::temp_dir())
@@ -600,7 +600,12 @@ impl Temp {
     fn outside_source(catalog: &Path) -> Result<Self> {
         let catalog = catalog.canonicalize()?;
         let source = source_root(&catalog);
-        let mut parent = std::env::temp_dir().canonicalize()?;
+        let mut parent = match std::env::temp_dir().canonicalize() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Path::new("/tmp").canonicalize()?
+            }
+            result => result?,
+        };
         if parent.starts_with(source) {
             parent = Path::new("/tmp").canonicalize()?;
             if parent.starts_with(source) {
@@ -610,34 +615,137 @@ impl Temp {
         Self::under(&parent)
     }
     fn under(parent: &Path) -> Result<Self> {
-        fs::create_dir_all(parent)?;
+        use cap_primitives::fs::{create_dir, open_ambient_dir, DirOptions};
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
+        fs::create_dir_all(parent)?;
+        let parent_dir = open_ambient_dir(parent, cap_fs_ext::ambient_authority())?;
+        let mut options = DirOptions::new();
+        #[cfg(unix)]
+        {
+            use cap_primitives::fs::DirBuilderExt;
+            options.mode(0o700);
+        }
         loop {
-            let p = parent.join(format!(
+            let name = format!(
                 "concordance-chain-{}-{}",
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)
-            ));
-            let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            match builder.create(&p) {
-                Ok(()) => return Ok(Self(p)),
+            );
+            match create_dir(&parent_dir, Path::new(&name), &options) {
+                Ok(()) => return Ok(Self(parent.join(name), Some(parent_dir))),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e.into()),
             }
         }
     }
-}
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+
+    fn remove(&mut self) -> std::io::Result<()> {
+        use cap_primitives::fs::{remove_dir_all, stat, FollowSymlinks};
+        use std::io::ErrorKind;
+        let Some(parent) = &self.1 else {
+            return Ok(());
+        };
+        let name = self.0.file_name().expect("Temp always has a name").as_ref();
+        let result = match remove_dir_all(parent, name) {
+            // A step may have removed its own directory. A missing entry
+            // deeper in the tree does not establish that the root is gone.
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                match stat(parent, name, FollowSymlinks::No) {
+                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+                    _ => Err(error),
+                }
+            }
+            #[cfg(unix)]
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                make_dirs_writable(parent, name)?;
+                remove_dir_all(parent, name)
+            }
+            result => result,
+        };
+        if result.is_ok() {
+            self.1 = None;
+        }
+        result
     }
 }
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = self.remove();
+    }
+}
+
+#[cfg(unix)]
+fn make_dirs_writable(parent: &fs::File, name: &Path) -> std::io::Result<()> {
+    use cap_primitives::fs::{open_dir_nofollow, read_base_dir};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = open_dir_nofollow(parent, name);
+    #[cfg(target_vendor = "apple")]
+    let dir = match dir {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            restore_dir_access(parent, name)?;
+            open_dir_nofollow(parent, name)
+        }
+        result => result,
+    };
+    let dir = dir?;
+    let mut mode = dir.metadata()?.permissions();
+    if mode.mode() & 0o700 != 0o700 {
+        mode.set_mode(mode.mode() | 0o700);
+        // On Linux the directory handle is O_PATH and cannot be fchmod'ed.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::fd::AsRawFd;
+            fs::set_permissions(format!("/proc/self/fd/{}", dir.as_raw_fd()), mode)?;
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        if dir.set_permissions(mode.clone()).is_err() {
+            // Some directory handles only permit relative operations. Keep
+            // the repair anchored to the same directory in that case.
+            cap_primitives::fs::set_permissions(
+                &dir,
+                Path::new("."),
+                cap_primitives::fs::Permissions::from_std(mode),
+            )?;
+        }
+    }
+    for entry in read_base_dir(&dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            make_dirs_writable(&dir, entry.file_name().as_ref())?;
+        }
+    }
+    Ok(())
+}
+
+// Darwin refuses even a directory-only handle when the directory is mode 000.
+// The trailing slash requires a directory and NOFOLLOW_ANY rejects symlinks
+// throughout lookup. Both checks are made by the same syscall as chmod.
+#[cfg(target_vendor = "apple")]
+fn restore_dir_access(parent: &fs::File, name: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::fd::AsRawFd, os::unix::ffi::OsStrExt};
+    unsafe extern "C" {
+        fn fchmodat(dir: i32, name: *const std::ffi::c_char, mode: u16, flags: i32) -> i32;
+    }
+    const AT_SYMLINK_NOFOLLOW_ANY: i32 = 0x0800;
+    let name = CString::new([name.as_os_str().as_bytes(), b"/"].concat())?;
+    // SAFETY: the open parent and the NUL-terminated single-entry path are live.
+    if unsafe {
+        fchmodat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            0o700,
+            AT_SYMLINK_NOFOLLOW_ANY,
+        )
+    } == -1
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 // Walk the canonical source one directory handle at a time. A rename or
 // symlink swap after validation cannot redirect the copy through a link.
 fn copy_dir(src: &Path, dst: &Path) -> Result<()> {

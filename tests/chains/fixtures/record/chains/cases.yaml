@@ -17,7 +17,7 @@
   steps:
     - do: record.probe
       with: {mode: inspect}
-      expect: {result: {digests_match: true, remote_is_public: true, arguments_are_private: true}}
+      expect: {result: {digests_match: true, git_path_matches: true, remote_is_public: true, arguments_are_private: true}}
 
 - id: record.edit
   proves: [record.probe]

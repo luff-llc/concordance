@@ -912,7 +912,9 @@ directories are excluded. `index_sha256` binds the staged object IDs, paths,
 modes, merge stages and Git's per-entry status tags. Snapshot cost scales with
 the bytes in the checkout, including ignored build output.
 
-The `inputs` mapping includes the Concordance binary, each supplied transport
+The runner resolves Git on its caller's `PATH`. It records the executable path
+in `environment.tools.git-path` and its SHA-256 in `chain_run.inputs.git`.
+The `inputs` mapping also includes the Concordance binary, each supplied transport
 executable and its shebang interpreter, the digest of each complete fixed
 invocation, absolute file arguments, and each selected fixture file under its
 repository-relative name. A step references its definition and records the

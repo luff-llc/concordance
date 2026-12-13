@@ -1,0 +1,19 @@
+# The integration test supplies env, its synthetic assignments, and the runner
+# as the CLI binding. The probe's mode selects the chain in the copied catalog.
+- id: record.redaction
+  proves: [record.probe]
+  given: {fixture: ..}
+  steps:
+    - do: record.probe
+      with: {mode: "fixture.1-tiny123-authorname-bypassflag-keyboardtext-agentsock-synthetic-token-a1b2c3d4-redacted"}
+      expect:
+        exit: 1
+        json:
+          "$[0].chain": "fixture.1-tiny123-authorname-bypassflag-keyboardtext-agentsock-[redacted]-[redacted]"
+          "$[0].steps[0].error": "exit: expected 1, actual 0"
+
+- id: fixture.1-tiny123-authorname-bypassflag-keyboardtext-agentsock-synthetic-token-a1b2c3d4-redacted
+  proves: [record.probe]
+  steps:
+    - run: [--version]
+      expect: {exit: 1}

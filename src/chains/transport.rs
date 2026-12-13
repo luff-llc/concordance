@@ -164,35 +164,46 @@ pub(super) fn interpreter(exe: &Path) -> Result<Option<PathBuf>> {
         .transpose()
 }
 
+/// Launch an env shebang with the interpreter whose digest the recorder takes.
+pub(super) fn executable_command(path: &Path) -> Result<(Command, Option<PathBuf>)> {
+    let script = shebang(path)?;
+    let cmd = if let Some(Shebang::Env { interpreter, args }) = &script {
+        if !executable(path) {
+            return Err("script is not executable".into());
+        }
+        let mut cmd = Command::new(interpreter);
+        cmd.args(args).arg(path);
+        cmd
+    } else {
+        Command::new(path)
+    };
+    let interpreter = script
+        .as_ref()
+        .and_then(Shebang::interpreter)
+        .map(Path::to_owned);
+    Ok((cmd, interpreter))
+}
+
 pub(super) fn command(
     exe: &str,
     args: &[String],
     cwd: &Path,
     clock: Option<&str>,
 ) -> Result<Command> {
-    let path = if exe == "git" {
-        PathBuf::from("/usr/bin/git")
-    } else {
-        resolve_executable(exe)?
-    };
-    let script = shebang(&path)?;
-    let mut cmd = if let Some(Shebang::Env { interpreter, args }) = &script {
-        if !executable(&path) {
-            return Err("script is not executable".into());
-        }
-        let mut cmd = Command::new(interpreter);
-        cmd.args(args).arg(&path);
-        cmd
-    } else {
-        Command::new(&path)
-    };
+    let path = resolve_executable(exe)?;
+    let (mut cmd, interpreter) = executable_command(&path)?;
     let mut dirs: Vec<_> = std::env::split_paths(SYSTEM_PATH).collect();
+    // Nested Concordance runs and fixture tools may need Git on hosts where
+    // it lives outside the system path. Keep the rest of the caller's PATH out.
+    let fallback_git = if dirs.iter().any(|dir| executable(&dir.join("git"))) {
+        None
+    } else {
+        resolve_executable("git").ok()
+    };
     for dir in [
         path.parent(),
-        script
-            .as_ref()
-            .and_then(Shebang::interpreter)
-            .and_then(Path::parent),
+        interpreter.as_deref().and_then(Path::parent),
+        fallback_git.as_deref().and_then(Path::parent),
     ]
     .into_iter()
     .flatten()

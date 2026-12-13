@@ -22,21 +22,16 @@ pub(super) struct Process {
 
 impl Process {
     pub fn run<T>(mut command: Command, observe: impl FnOnce(Self) -> Result<T>) -> Result<T> {
-        use cap_fs_ext::ambient_authority;
-        use cap_primitives::fs::{open_ambient_dir, open_dir_nofollow};
         let temp_parent = command
             .get_current_dir()
             .and_then(std::path::Path::parent)
             .ok_or("missing chain working directory")?;
-        let home = crate::chains::Temp::under(temp_parent)?;
-        let parent = open_ambient_dir(temp_parent, ambient_authority())?;
-        let name = home.0.file_name().ok_or("missing step HOME name")?;
-        let dir = open_dir_nofollow(&parent, name.as_ref())?;
+        let mut home = crate::chains::Temp::under(temp_parent)?;
         command.env("HOME", &home.0);
         // observe owns the process; its Drop terminates and waits for the child
         // before we remove anything it wrote. Keep both errors if cleanup fails.
         let observed = Self::spawn(command).and_then(observe);
-        if let Err(error) = remove_home(&parent, name.as_ref(), &dir) {
+        if let Err(error) = home.remove() {
             let failure = format!("could not remove step HOME ({})", error.kind());
             return Err(match observed {
                 Ok(_) => failure.into(),
@@ -129,16 +124,8 @@ impl Process {
         self.input.take();
         loop {
             let progress = self.pump(deadline)?;
-            if self.output.is_none() && self.error.is_none() {
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
-                if exited(self.child.id())? {
-                    self.cleanup();
-                    return Ok(self.child.wait()?);
-                }
-                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-                if let Some(status) = self.child.try_wait()? {
-                    return Ok(status);
-                }
+            if self.output.is_none() && self.error.is_none() && exited(self)? {
+                return Ok(self.finish()?);
             }
             if !progress {
                 Self::idle(deadline);
@@ -146,13 +133,19 @@ impl Process {
         }
     }
 
-    fn cleanup(&mut self) {
-        if !self.cleaned {
-            #[cfg(unix)]
-            terminate_tree(self.child.id() as i32);
-            let _ = self.child.kill();
-            self.cleaned = true;
+    fn finish(&mut self) -> io::Result<ExitStatus> {
+        if self.cleaned {
+            return self.child.wait();
         }
+        self.cleaned = true;
+        #[cfg(unix)]
+        let targets = terminate_tree(self.child.id() as i32);
+        let _ = self.child.kill();
+        // Reap the leader before probing. A zombie still answers signal 0.
+        let status = self.child.wait();
+        #[cfg(unix)]
+        wait_for_exit(targets);
+        status
     }
 
     pub fn line(&mut self, deadline: Instant) -> Result<Vec<u8>> {
@@ -172,42 +165,6 @@ impl Process {
             }
         }
     }
-}
-
-fn remove_home(
-    parent: &std::fs::File,
-    name: &std::path::Path,
-    _dir: &std::fs::File,
-) -> io::Result<()> {
-    use cap_primitives::fs::remove_dir_all;
-    match remove_dir_all(parent, name) {
-        #[cfg(unix)]
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            make_cache_dirs_writable(_dir)?;
-            remove_dir_all(parent, name)
-        }
-        result => result,
-    }
-}
-
-// Read-only cache directories need owner write/search permission for unlink.
-// Work on opened directory handles. Never chmod a file, hard link or symlink.
-#[cfg(unix)]
-fn make_cache_dirs_writable(dir: &std::fs::File) -> io::Result<()> {
-    use cap_primitives::fs::{open_dir_nofollow, read_base_dir, set_permissions, Permissions};
-    use std::{os::unix::fs::PermissionsExt, path::Path};
-    let mut mode = dir.metadata()?.permissions();
-    if mode.mode() & 0o700 != 0o700 {
-        mode.set_mode(mode.mode() | 0o700);
-        set_permissions(dir, Path::new("."), Permissions::from_std(mode))?;
-    }
-    for entry in read_base_dir(dir)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            make_cache_dirs_writable(&open_dir_nofollow(dir, entry.file_name().as_ref())?)?;
-        }
-    }
-    Ok(())
 }
 
 fn read_ready(
@@ -292,31 +249,54 @@ fn ready<T>(_: &T, _: bool) -> io::Result<bool> {
 
 /// Observe completion without freeing the leader's PID. Cleanup can then signal
 /// the process group before wait() releases the identity the group was named for.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn exited(pid: u32) -> io::Result<bool> {
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+fn exited(process: &mut Process) -> io::Result<bool> {
+    #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+    type WaitId = i64;
+    #[cfg(not(any(target_os = "freebsd", target_os = "dragonfly")))]
+    type WaitId = u32;
+    #[cfg(target_os = "netbsd")]
+    type IdType = i32;
+    #[cfg(not(target_os = "netbsd"))]
+    type IdType = u32;
     unsafe extern "C" {
-        fn waitid(kind: i32, pid: u32, info: *mut SigInfo, flags: i32) -> i32;
+        fn waitid(kind: IdType, pid: WaitId, info: *mut SigInfo, flags: i32) -> i32;
     }
-    // siginfo_t starts with an int signal number on Darwin and Linux. The
-    // remaining opaque storage exceeds its 128-byte size on both systems.
+    // siginfo_t starts with an int signal number on these systems. The rest
+    // of this aligned buffer is larger than any of their siginfo_t layouts.
     #[repr(C, align(16))]
     struct SigInfo {
         signo: i32,
         rest: [u8; 252],
     }
-    const P_PID: i32 = 1;
     const WNOHANG: i32 = 1;
-    const WEXITED: i32 = 4;
-    #[cfg(target_os = "macos")]
-    const WNOWAIT: i32 = 0x20;
+    #[cfg(target_vendor = "apple")]
+    const WAIT_FLAGS: (IdType, i32, i32) = (1, 4, 0x20);
     #[cfg(target_os = "linux")]
-    const WNOWAIT: i32 = 0x01000000;
+    const WAIT_FLAGS: (IdType, i32, i32) = (1, 4, 0x01000000);
+    #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+    const WAIT_FLAGS: (IdType, i32, i32) = (0, 16, 8);
+    #[cfg(target_os = "netbsd")]
+    const WAIT_FLAGS: (IdType, i32, i32) = (1, 0x20, 0x00010000);
+    #[cfg(target_os = "openbsd")]
+    const WAIT_FLAGS: (IdType, i32, i32) = (2, 4, 0x10);
+    let (p_pid, w_exited, w_nowait) = WAIT_FLAGS;
     let mut info = SigInfo {
         signo: 0,
         rest: [0; 252],
     };
+    let pid = process.child.id();
+    #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
+    let pid = i64::from(pid);
     // SAFETY: the kernel writes only its siginfo_t into aligned writable storage.
-    if unsafe { waitid(P_PID, pid, &mut info, WEXITED | WNOHANG | WNOWAIT) } == -1 {
+    if unsafe { waitid(p_pid, pid, &mut info, w_exited | WNOHANG | w_nowait) } == -1 {
         let e = io::Error::last_os_error();
         if e.kind() == io::ErrorKind::Interrupted {
             return Ok(false);
@@ -326,19 +306,36 @@ fn exited(pid: u32) -> io::Result<bool> {
     Ok(info.signo != 0)
 }
 
+#[cfg(not(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd"
+)))]
+fn exited(process: &mut Process) -> io::Result<bool> {
+    if process.child.try_wait()?.is_some() {
+        // try_wait has released the PID. finish() must never signal it.
+        process.cleaned = true;
+    }
+    Ok(process.cleaned)
+}
+
 impl Drop for Process {
     fn drop(&mut self) {
-        self.cleanup();
-        let _ = self.child.wait();
+        let _ = self.finish();
     }
 }
 
 #[cfg(unix)]
-fn terminate_tree(root: i32) {
+unsafe extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+#[cfg(unix)]
+fn terminate_tree(root: i32) -> std::collections::HashSet<i32> {
     use std::collections::HashSet;
-    unsafe extern "C" {
-        fn kill(pid: i32, signal: i32) -> i32;
-    }
 
     #[cfg(any(
         target_os = "macos",
@@ -394,13 +391,31 @@ fn terminate_tree(root: i32) {
             todo.push(child);
         }
     }
-    // SAFETY: negative PID addresses the dedicated group created at spawn.
-    // Positive PIDs below were returned for this process's descendants.
-    unsafe {
-        for pid in seen.into_iter().filter(|&pid| pid != root) {
-            kill(pid, 9);
+    seen.remove(&root);
+    for &pid in &seen {
+        // SAFETY: these positive IDs came from the descendant walk.
+        unsafe { kill(pid, 9) };
+    }
+    // SAFETY: the group was created at spawn and its leader has not been reaped.
+    unsafe { kill(-root, 9) };
+    seen.insert(-root);
+    seen
+}
+
+#[cfg(unix)]
+fn wait_for_exit(mut targets: std::collections::HashSet<i32>) {
+    let deadline = Instant::now() + Duration::from_millis(200);
+    loop {
+        // Signal 0 only probes existence, even if an ID has since been reused.
+        targets.retain(|&target| {
+            const ESRCH: i32 = 3;
+            (unsafe { kill(target, 0) }) == 0
+                || io::Error::last_os_error().raw_os_error() != Some(ESRCH)
+        });
+        if targets.is_empty() || Instant::now() >= deadline {
+            break;
         }
-        kill(-root, 9);
+        Process::idle(deadline);
     }
 }
 

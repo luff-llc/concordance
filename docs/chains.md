@@ -152,25 +152,41 @@ step five seconds, or on an individual step to override its chain. The allowed
 range is 1–3600 seconds. MCP initialization and the tool call share the step's
 deadline. Each step captures up to 1 MiB each of standard output
 and standard error. Going over either limit fails the invocation. The runner
-starts each tool in its own process group and terminates that group during
-cleanup. On macOS and Linux it also looks for descendants that have started a
-separate session while their parent is still identifiable. A descendant that
-has already reparented in a separate group can escape this lookup. Nested runs
-have a maximum depth of four.
+starts each tool in its own process group. On macOS and Linux, cleanup also
+finds descendants by following parent-child links. A helper that leaves the
+group and is reparented before that walk can survive. This can happen when a
+CLI tool exits or an MCP helper double-forks. Nested runs have a maximum depth
+of four.
 
 Each step gets a fresh private `HOME` alongside the temporary working directory.
-The runner removes the home when the process finishes, including on failure or
-timeout. Cache files written there disappear before the next step starts.
-Child processes get `LC_ALL=C`, `TZ=UTC` and a path containing the system directories and the
-selected tool and interpreter directories. A Python script invoked through
-`uv run` can use the selected virtual environment's interpreter. A given clock
+Cleanup signals the group and any discovered descendants, reaps the step's
+process, then waits up to 200 ms for the signalled group and processes to
+disappear before removing `HOME`. This also runs after a failed step or
+timeout. On Unix systems where observing an exit also reaps the leader, the
+runner can no longer safely signal its group. A group member can survive a
+normal CLI exit on those systems.
+
+If `TMPDIR` names a directory that does not exist, the runner uses `/tmp`
+when it is outside the source tree.
+After the last step it removes the working directory, including read-only
+subdirectories. Cleanup leaves symlink targets alone. On Unix systems where
+the runner cannot safely reopen or chmod an inaccessible directory, a cleanup
+error makes the run fail.
+
+Child processes get `LC_ALL=C`, `TZ=UTC` and a path containing the system
+directories and the selected tool and interpreter directories. If the system
+path lacks Git, the runner also includes the directory of the Git executable
+it found. A Python script invoked through `uv run` can use the selected
+virtual environment's interpreter. A given clock
 also sets log timestamps to midnight UTC. Explicit command dates take precedence.
 
 The report identifies each step by its number and its control ID, `run` or `edit`.
 Argument values, standard input and full child results stay private. Failed
-comparisons report types, exit codes or lengths. Diagnostics mask credential
-values from the environment and remove credentials from URLs. MCP standard
-error is captured privately.
+comparisons report types, exit codes or lengths. Diagnostics mask environment
+values of at least eight bytes when the variable name contains a credential
+word such as `TOKEN` or `PASSWORD` as a whole identifier component. The
+agent socket path in `SSH_AUTH_SOCK` is exempt. Diagnostics also remove
+credentials from URLs. MCP standard error is captured privately.
 
 Steps expect success by default. Failed assertions stop the current chain.
 Other selected chains and transports continue. Exit 0 means every step passed,
@@ -193,7 +209,10 @@ exception fail. The record journey checks full and partial scope, compares the
 recorded CLI, MCP and fixture digests with SHA-256 computed from the input files,
 and checks that private arguments and remote credentials stay out of the evidence.
 It changes an ignored file during a run and verifies that publication is refused.
-Other journeys check deadlines, output limits, nesting depth and the child environment.
+Other journeys check deadlines, output limits and the child environment. The
+Rust boundary test starts `depth.one` with its child at depth four and then
+five. The redaction test runs `record.redaction` with synthetic environment
+values and checks the reported chain ID and exit-code diagnostic.
 
 ## Run evidence
 
@@ -257,33 +276,26 @@ The mutation command uses the calling Concordance binary as its judge by
 default. `--judge EXE` selects a trusted build explicitly. The judge runs each
 literal `run` step with the subject binary and checks its exit status and result.
 
-On 12 December 2026 the proof used two scratch copies of `0bf6e85`. All 304
-tracked files were compared. The mutant had one change in
-`src/chains/runner.rs`, in the body of `check`:
+On 12 December 2026 the Rust judge ran against a scratch copy of `b703e7e`
+with this single change to `check` in `src/chains/runner.rs`.
 
 ```diff
 -    if actual != Some(want) {
 +    if false && actual != Some(want) {
 ```
 
-The Rust integration test ran from the mutant copy with its own Cargo target
-directory. To repeat it, check out that revision twice, name the copies
-`concordance` and `clean`, apply the diff above to `concordance`, and set
-`proof` to their parent. The recorded run used the following paths.
+To repeat the check, set `mutant` to a scratch checkout of that commit, apply
+the diff above there, and set `judge_target` to an empty build directory in
+the Concordance lane. The separate target binds the tests to the mutant's
+fixtures and binary.
 
 ```sh
-proof=/private/tmp/claude-501/s/553506140724/scratchpad/concordance-proof.njdjyL
-mutant="$proof/concordance"
-clean="$proof/clean"
-(
-  cd "$mutant" &&
-    pressroom run --lane concordance --toolchain rust-1.99.1 --holder codex-chains-fix -- \
-      env CARGO_TARGET_DIR="$mutant/target" cargo test --test interaction_chains
-)
+DISABLE_AUTH=1 pressroom run --lane concordance --toolchain rust-1.99.1 --holder codex-chains-fix -- \
+  cargo test --manifest-path "$mutant/Cargo.toml" --target-dir "$judge_target" --test interaction_chains
 ```
 
-Cargo exited 101. The runner still passed its own catalog. The independent Rust
-test rejected the exit code from `fixture.fail`. Output excerpts:
+Cargo exited 101. The mutant passed its own catalog. Both the independent
+failure check and the depth boundary test caught its incorrect exit status.
 
 ```text
 test outside_judge_requires_failed_steps ... FAILED
@@ -293,24 +305,22 @@ assertion `left == right` failed: fixture.fail must exit 1
   left: Some(0)
  right: Some(1)
 
-test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.69s
+test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.83s
 ```
 
-The second command built the judge from the clean copy. `chain mutate` first
-requires `runner.fail` to pass with a clean subject, then rebuilds with the
-same single edit and submits the mutant to that judge. Run from the worktree:
+The judge proof was repeated from the review-fix worktree with `DISABLE_AUTH=1`.
+The calling binary judged both subjects. It first required `runner.fail` to
+pass on the baseline, then rebuilt the subject with the same single edit.
 
 ```sh
-pressroom run --lane concordance --toolchain rust-1.99.1 --holder codex-chains-fix -- \
-  sh -c 'cargo run --locked --manifest-path "$1/Cargo.toml" --bin concordance -- \
-    chain mutate "$1/tests/chains" --chain runner.fail \
-    --judge "$CARGO_TARGET_DIR/debug/concordance" --replace "$2"' sh "$clean" \
-  'src/chains/runner.rs:if actual != Some(want):if false && actual != Some(want)'
+DISABLE_AUTH=1 pressroom run --lane concordance --toolchain rust-1.99.1 --holder codex-chains-fix -- \
+  cargo run --locked --bin concordance -- chain mutate tests/chains --chain runner.fail \
+  --replace 'src/chains/runner.rs:if actual != Some(want):if false && actual != Some(want)'
 ```
 
 The clean judge caught the fault at step 1. The command exited 0:
 
 ```text
-step 1: "exit: expected [redacted], actual 0"
+step 1: "exit: expected 1, actual 0"
 caught
 ```

@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -24,23 +25,33 @@ def probe(mode, mcp=False):
         cwd = Path.cwd()
         source = Path(__file__).resolve().parent
         allowed = {"/usr/bin", "/bin", str(Path(__file__).parent), str(Path(sys.executable).parent)}
+        git = shutil.which("git")
+        if git and not shutil.which("git", path="/usr/bin:/bin"):
+            allowed.add(str(Path(git).parent))
         Path("previous-home").write_text(str(home))
         cache = home / "example.cache"
         cache.mkdir()
         (cache / "entry").touch()
         sentinel = cwd / "link-target"
-        sentinel.mkdir(mode=0o500)
-        (cache / "work-link").symlink_to(sentinel, target_is_directory=True)
+        sentinel.mkdir()
+        (sentinel / "keep").touch()
+        sentinel.chmod(0o500)
+        for permissions in (0o000, 0o100):
+            restricted = cache / f"restricted-{permissions:o}"
+            restricted.mkdir()
+            (restricted / "work-link").symlink_to(sentinel, target_is_directory=True)
+            (restricted / "entry").touch()
+            restricted.chmod(permissions)
         cache.chmod(0o555)
-        if mcp:
-            # The next step can acquire this lock only after the helper exits.
-            # Its lifetime is capped even if the runner fails to clean it up.
-            with open("helper.lock", "w") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                subprocess.Popen(
-                    ["/bin/sleep", "5"], start_new_session=True, pass_fds=(lock.fileno(),),
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
+        # CLI exits while its group member holds the lock. On macOS/Linux
+        # MCP also tests discovery of a helper in a separate session.
+        with open("helper.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            subprocess.Popen(
+                ["/bin/sleep", "5"], pass_fds=(lock.fileno(),),
+                start_new_session=mcp and sys.platform in {"darwin", "linux"},
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
         return {
             "home_is_separate": home != cwd and cwd not in home.parents and home not in cwd.parents,
             "outside_source": all(p != source and source not in p.parents for p in [cwd, home]),
@@ -50,22 +61,16 @@ def probe(mode, mcp=False):
         }
     if mode == "verify-cleanup":
         previous = Path(Path("previous-home").read_text())
-        if mcp:
-            # Process-group cleanup sends a signal; give the kernel a short
-            # interval to close the signalled child's descriptors.
-            with open("helper.lock") as lock:
-                until = time.monotonic() + 0.5
-                while True:
-                    try:
-                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        if time.monotonic() >= until:
-                            return False
-                        time.sleep(0.01)
+        # Cleanup has finished by this step. The helper's lock must be free.
+        with open("helper.lock") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
         return (
             not previous.exists()
             and not (Path.home() / "example.cache").exists()
+            and Path("link-target/keep").is_file()
             and Path("link-target").stat().st_mode & 0o700 == 0o500
         )
     raise ValueError("unknown probe")
