@@ -1,0 +1,38 @@
+- id: init.preview
+  proves: [cli.init]
+  given: {fixture: ../../adopt-fixtures}
+  steps:
+    - run: [init, --repo, repo, --app, fixture, --dry-run]
+      expect: {result_file: expected/init-dry-run.txt, files: {repo/spec: {exists: false}}}
+
+- id: init.ignore-generated
+  proves: [cli.init, cli.inventory]
+  given: {fixture: ../../adopt-fixtures}
+  steps:
+    - run: [init, --repo, repo, --app, fixture, --dry-run]
+      expect: {stdout: {not_contains: web}, result_file: expected/init-dry-run.txt}
+    - run: [inventory, spec/fixture]
+      expect: {stdout: {not_contains: build.ignored}, result_file: expected/inventory.md}
+
+- id: inventory.formats
+  proves: [cli.inventory]
+  given: {fixture: ../../adopt-fixtures}
+  steps:
+    - run: [inventory, spec/fixture]
+      expect: {result_file: expected/inventory.md}
+    - run: [inventory, spec/fixture, --platform, ios, --uncatalogued, --format, json]
+      expect:
+        result_file: expected/inventory-ios-uncatalogued.json.txt
+        json:
+          "$.platforms[platform=ios].summary.files_cited": 1
+          "$.platforms[platform=ios].files":
+            - {path: Fixture/FixtureApp.swift, area: app, cited_by: []}
+            - {path: Fixture/Home/Item.swift, area: home, cited_by: []}
+            - {path: Fixture/Player/PlayerView.swift, area: player, cited_by: []}
+
+- id: guide.kit
+  proves: [cli.guide]
+  given: {fixture: ../../adopt-fixtures}
+  steps:
+    - run: [guide, spec/fixture]
+      expect: {result_file: expected/guide.md}

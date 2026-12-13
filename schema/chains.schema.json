@@ -1,0 +1,268 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Concordance interaction chains",
+  "type": "array",
+  "items": {
+    "$ref": "#/$defs/chain"
+  },
+  "minItems": 1,
+  "$defs": {
+    "text": {
+      "type": "object",
+      "properties": {
+        "contains": {
+          "type": "string"
+        },
+        "not_contains": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "file": {
+      "type": "object",
+      "properties": {
+        "exists": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\{[a-zA-Z_][a-zA-Z_0-9]*\\}$"
+            }
+          ]
+        },
+        "contains": {
+          "type": "string"
+        },
+        "json": {
+          "description": "JSON paths mapped to expected values. Each selector must match exactly one element by typed equality.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "expect": {
+      "type": "object",
+      "properties": {
+        "exit": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -2147483648,
+              "maximum": 2147483647
+            },
+            {
+              "type": "string",
+              "pattern": "^\\{[a-zA-Z_][a-zA-Z_0-9]*\\}$"
+            }
+          ]
+        },
+        "ok": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\{[a-zA-Z_][a-zA-Z_0-9]*\\}$"
+            }
+          ]
+        },
+        "refused": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\{[a-zA-Z_][a-zA-Z_0-9]*\\}$"
+            }
+          ]
+        },
+        "result": true,
+        "result_file": {
+          "type": "string"
+        },
+        "json": {
+          "description": "JSON paths mapped to expected values. Each selector must match exactly one element by typed equality.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "stdout": {
+          "$ref": "#/$defs/text"
+        },
+        "stderr": {
+          "$ref": "#/$defs/text"
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/file"
+          }
+        },
+        "remains_absent": {
+          "description": "Each path must be absent before and after this step.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unchanged": {
+          "description": "Each regular file must exist before and after this step with identical bytes.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "step": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "keep": {
+              "description": "Capture paths from a passing result for use in later steps.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "expect": {
+              "$ref": "#/$defs/expect"
+            },
+            "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "Step deadline in seconds. Defaults to 30."},
+            "do": {
+              "type": "string"
+            },
+            "with": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "do"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "keep": {
+              "description": "Capture paths from a passing result for use in later steps.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "expect": {
+              "$ref": "#/$defs/expect"
+            },
+            "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "Step deadline in seconds. Defaults to 30."},
+            "run": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "run"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "expect": {
+              "$ref": "#/$defs/expect"
+            },
+            "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "Step deadline in seconds. Defaults to 30."},
+            "edit": {
+              "description": "Write content to, or replace the one occurrence of replace with with in, a regular file in the working directory.",
+              "type": "object",
+              "properties": {
+                "file": {"type": "string", "minLength": 1},
+                "content": {"type": "string"},
+                "replace": {"type": "string", "minLength": 1},
+                "with": {"type": "string"}
+              },
+              "additionalProperties": false,
+              "required": ["file"]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "edit"
+          ]
+        }
+      ]
+    },
+    "given": {
+      "type": "object",
+      "properties": {
+        "git": {
+          "type": "object",
+          "properties": {
+            "date": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "date"
+          ]
+        },
+        "fixture": {
+          "description": "Ordinary fixture directory relative to this chain file and contained in its Git worktree, or in its catalog when outside Git.",
+          "type": "string"
+        },
+        "clock": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "chain": {
+      "type": "object",
+      "properties": {
+        "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "Default deadline in seconds for each step in this chain."},
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*(\\.[a-z0-9][a-z0-9-]*)*$"
+        },
+        "proves": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "given": {
+          "$ref": "#/$defs/given"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "proves",
+        "steps"
+      ]
+    }
+  }
+}

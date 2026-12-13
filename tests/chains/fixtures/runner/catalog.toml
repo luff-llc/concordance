@@ -1,0 +1,8 @@
+[platforms]
+local = "."
+[report]
+baseline = "local"
+target = "local"
+
+[baselines.local]
+commit = "1111111111111111111111111111111111111111"

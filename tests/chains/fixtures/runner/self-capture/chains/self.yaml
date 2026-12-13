@@ -1,0 +1,6 @@
+- id: fixture.self-capture
+  proves: [fixture.entry]
+  steps:
+    - run: [entry, ., fixture.entry, --format, json]
+      keep: {entry: "$.id"}
+      expect: {json: {"$.id": "{entry}"}}

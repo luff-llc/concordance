@@ -64,8 +64,17 @@ pub fn parse_date(text: &str) -> Option<i64> {
         text[8..10].parse().ok()?,
     ))
 }
-/// Today's UTC date as YYYY-MM-DD.
+pub(crate) fn clock_date() -> Option<String> {
+    std::env::var("CONCORDANCE_TODAY")
+        .ok()
+        .filter(|s| crate::tracker::calendar_day(s).is_some())
+}
+
+/// Today's UTC date as YYYY-MM-DD, using the supplied chain clock when present.
 pub fn today() -> String {
+    if let Some(date) = clock_date() {
+        return date;
+    }
     let days = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64 / 86_400)

@@ -1,0 +1,185 @@
+- id: runner.list
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, list, .]
+      expect:
+        exit: 0
+        result: |-
+          fixture.pass  fixture.entry
+          fixture.fail  fixture.entry
+          fixture.keep  fixture.entry
+          fixture.ambiguous  fixture.entry
+          fixture.missing-file  fixture.entry
+          fixture.file-mismatch  fixture.entry
+          fixture.missing-capture  fixture.entry
+
+- id: runner.pass
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, ., --chain, fixture.pass, --format, json]
+      expect:
+        exit: 0
+        json: {"$[0].chain": fixture.pass, "$[0].steps[0].passed": true}
+
+- id: runner.fail
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, ., --chain, fixture.fail, --format, json]
+      expect:
+        exit: 1
+        json:
+          "$[0].chain": fixture.fail
+          "$[0].steps[0].step": 1
+          "$[0].steps[0].invocation": run
+          "$[0].steps[0].passed": false
+          "$[0].steps[0].error": "JSON value differs (expected string, observed string)"
+          "$[0].steps[1].passed": null
+    - run: [chain, run, ., --chain, fixture.ambiguous, --chain, fixture.missing-file, --format, json]
+      expect:
+        exit: 1
+        json:
+          "$[0].steps[0].error": "ambiguous JSON selector: multiple elements match"
+          "$[1].steps[0].error": "unchanged requires an existing file with identical bytes before and after the step"
+
+- id: runner.validate
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [validate, invalid]
+      expect: {exit: 1, stderr: {contains: "(fixture.invalid): unknown entry fixture.unknown"}}
+    - run: [validate, self-capture]
+      expect: {exit: 1, stderr: {contains: "(fixture.self-capture): unknown variable"}}
+
+# In this copy the catalog is the Git root. The adopt chains' usual sibling
+# fixture would be above it. Validation must stop at that boundary.
+- id: runner.fixture-boundary
+  proves: [cli.chains]
+  given: {fixture: ., git: {date: "2026-11-01T00:00:00Z"}}
+  steps:
+    - run: [chain, list, .]
+      expect: {exit: 2, stderr: {contains: "given.fixture must stay inside the repository"}}
+
+- id: runner.private-diagnostics
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, ., --chain, fixture.file-mismatch, --chain, fixture.missing-capture, --format, json]
+      expect:
+        exit: 1
+        stdout: {not_contains: "Run chains [preview]"}
+        json:
+          "$[chain=fixture.file-mismatch].steps[0].passed": false
+          "$[chain=fixture.missing-capture].steps[0].error": "keep title: path missing from object result"
+
+- id: runner.keep
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, ., --chain, fixture.keep, --format, json]
+      expect:
+        exit: 0
+        json:
+          "$[0].chain": fixture.keep
+          "$[0].steps[0].passed": true
+          "$[0].steps[1].invocation": run
+          "$[0].steps[1].passed": true
+
+- id: runner.refusal-declared
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, crash, --chain, crash.declared, --cli, ./crash/act.py, --format, json]
+      expect: {exit: 0, json: {"$[0].steps[0].passed": true}}
+
+# The catalog names its CLI, so a chain runs with no flag. A flag still replaces it.
+- id: runner.catalog-cli
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, crash, --chain, crash.declared, --format, json]
+      expect: {exit: 0, json: {"$[0].steps[0].passed": true}}
+    - run: [chain, run, crash, --chain, crash.declared, --cli, /usr/bin/true, --format, json]
+      expect: {exit: 1, json: {"$[0].steps[0].error": "refused: expected true, actual false"}}
+
+# An optional input that a step does not give drops out of argv with its flag.
+- id: runner.optional-input
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, optional, --format, json]
+      expect: {exit: 0, json: {"$[0].steps[0].passed": true, "$[0].steps[1].passed": true}}
+
+# A chain can change a file between steps: here it breaks a catalog entry and
+# validation then refuses it. Replace text must occur exactly once, and an edit
+# cannot leave the working directory.
+- id: runner.edit
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner/edit}
+  steps:
+    - run: [validate, .]
+      expect: {exit: 0}
+    - edit: {file: fixture.yaml, replace: "impact: low", with: "impact: urgent"}
+      expect: {files: {fixture.yaml: {contains: "impact: urgent"}}}
+    - run: [validate, .]
+      expect: {exit: 1}
+    - edit: {file: fixture.yaml, replace: "impact: urgent", with: "impact: low"}
+      expect: {unchanged: [chains/edit.yaml]}
+    - run: [chain, run, ., --format, json]
+      expect: {exit: 1, json: {"$[0].steps[0].invocation": edit, "$[0].steps[0].error": "edit: replace must occur exactly once in the file"}}
+
+- id: runner.edit-escape
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner/edit-escape}
+  steps:
+    - run: [chain, list, .]
+      expect: {exit: 2, stderr: {contains: "edit file must stay inside the working directory"}}
+    - edit: {file: chains/escape.yaml, replace: "../outside.txt", with: "."}
+    - run: [chain, list, .]
+      expect: {exit: 2, stderr: {contains: "edit file must name a file"}}
+
+- id: runner.crash-is-not-refusal
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, crash, --chain, crash.crashed, --chain, crash.signal, --cli, ./crash/act.py, --format, json]
+      expect:
+        exit: 1
+        json:
+          "$[0].chain": crash.crashed
+          "$[0].steps[0].passed": false
+          "$[0].steps[0].error": "refused: expected true, actual false"
+          "$[1].chain": crash.signal
+          "$[1].steps[0].passed": false
+          "$[1].steps[0].error": "refused: expected true, actual false"
+
+- id: runner.negative-status
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, crash, --chain, crash.negative-ok, --chain, crash.negative-refused, --cli, ./crash/act.py, --format, json]
+      expect:
+        exit: 1
+        json: {"$[0].steps[0].passed": false, "$[1].steps[0].passed": false}
+
+- id: runner.mcp-crash-is-not-refusal
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner}
+  steps:
+    - run: [chain, run, crash, --chain, crash.declared, --chain, crash.crashed, --via, mcp, --mcp, ./crash/server.py, --format, json]
+      expect:
+        exit: 1
+        json:
+          "$[0].steps[0].passed": true
+          "$[1].steps[0].passed": false
+
+- id: runner.clock
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner, clock: "2000-01-01"}
+  steps:
+    - run: [set, ., fixture.entry, --platform, local, --stale, --allow-reformat]
+      expect: {exit: 0}
+    - run: [entry, ., fixture.entry, --format, json]
+      expect: {json: {"$.platforms.local.since_date": "2000-01-01"}}

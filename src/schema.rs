@@ -70,6 +70,21 @@ pub fn names_evidence(s: &str) -> bool {
     s.bytes().any(|b| b.is_ascii_alphanumeric())
 }
 
+pub(crate) fn non_string_key(value: &serde_yaml::Value) -> Option<serde_yaml::Value> {
+    match value {
+        serde_yaml::Value::Mapping(map) => map.iter().find_map(|(k, v)| {
+            if k.is_string() {
+                non_string_key(v)
+            } else {
+                Some(k.clone())
+            }
+        }),
+        serde_yaml::Value::Sequence(items) => items.iter().find_map(non_string_key),
+        serde_yaml::Value::Tagged(tagged) => non_string_key(&tagged.value),
+        _ => None,
+    }
+}
+
 pub fn validate(value: &Value) -> Result<()> {
     validate_document(value, SCHEMA)
 }
@@ -298,6 +313,10 @@ fn check(
                 ),
                 Some(r"^[0-9a-f]{64}$") => (lowercase_hex(text, &[64]), "SHA-256 digest"),
                 Some(r"[^\s\u0085\uFEFF]") => (!blank_text(text), "text: all whitespace"),
+                Some(r"^\{[a-zA-Z_][a-zA-Z_0-9]*\}$") => (
+                    crate::chains::variable_name(text).is_some(),
+                    "variable reference",
+                ),
                 _ => return fail("unsupported schema pattern"),
             };
             if !valid {

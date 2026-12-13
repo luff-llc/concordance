@@ -1,0 +1,8 @@
+[platforms]
+local = "."
+[report]
+baseline = "local"
+target = "local"
+
+[controls]
+cli = "./echo.py"

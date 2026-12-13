@@ -122,6 +122,10 @@ units:
 
 `environment` describes where the check ran; a unit or step may override it.
 
+Checks written by `chain run --record` include an optional `chain_run` mapping.
+It identifies the selected and omitted chains, transports, and input digests for
+that run. See [interaction-chain record fields](format.md#interaction-chains).
+
 ### Steps
 
 Each step has a `method` and an `outcome` (`passed`, `failed` or `not-run`):

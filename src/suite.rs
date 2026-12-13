@@ -175,6 +175,8 @@ impl Suite {
     }
 
     pub fn view(&self, today: Option<&str>) -> Result<SuiteView> {
+        let clock = crate::continuous::clock_date();
+        let today = today.or(clock.as_deref());
         let today_day =
             match today {
                 Some(text) => Some(calendar_day(text).ok_or_else(|| {
