@@ -583,6 +583,23 @@ pub struct Config {
     /// `[gate.<platform>]`: what `gate` enforces, reports or skips on each platform.
     #[serde(default)]
     pub gate: BTreeMap<String, GateConfig>,
+    /// `[controls]`: the executables that serve this catalog's controls in `chain run`.
+    #[serde(default)]
+    pub controls: ControlsConfig,
+}
+
+/// A path with a slash is relative to the catalog's repository (the nearest
+/// ancestor with `.git`, else the catalog directory); a bare name is found on PATH.
+/// `--cli` and `--mcp` replace the executable and its arguments.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlsConfig {
+    pub cli: Option<String>,
+    #[serde(default)]
+    pub cli_args: Vec<String>,
+    pub mcp: Option<String>,
+    #[serde(default)]
+    pub mcp_args: Vec<String>,
 }
 
 /// How `gate` treats one kind of finding.

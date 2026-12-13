@@ -36,6 +36,24 @@ else
 fi
 ```
 
+## Naming the executables in catalog.toml
+
+A catalog can name the executables that serve its controls, so `chain run` needs
+no flags:
+
+```toml
+[controls]
+cli = "target/release/justify"   # relative to the repository root
+# cli_args = ["--as", "reader"]
+# mcp = "target/release/justify"
+# mcp_args = ["mcp"]
+```
+
+A path with a slash is relative to the catalog's repository (the nearest
+ancestor holding `.git`, else the catalog directory) and must exist; a bare name
+is found on `PATH`. `--cli` or `--mcp` replaces the executable and, with it, the
+catalog's arguments; `--cli-arg` or `--mcp-arg` alone replaces only the arguments.
+
 ## Initial state and steps
 
 Each chain and transport gets a fresh working directory outside the source tree.

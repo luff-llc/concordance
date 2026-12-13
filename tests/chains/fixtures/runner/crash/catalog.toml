@@ -3,3 +3,6 @@ local = "."
 [report]
 baseline = "local"
 target = "local"
+
+[controls]
+cli = "./act.py"

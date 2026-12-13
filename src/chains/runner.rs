@@ -511,19 +511,50 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
         sha256: chain.digest.clone(),
     })
 }
+/// `[controls]` in catalog.toml: a path is relative to the catalog's repository.
+fn declared_executable(catalog: &Path, role: &str, name: &str) -> Result<String> {
+    let path = Path::new(name);
+    if path.components().count() == 1 && !name.starts_with('.') {
+        return Ok(name.into());
+    }
+    if path
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+    {
+        return Err(format!("[controls] {role} must be relative to the repository").into());
+    }
+    let exe = source_root(&catalog.canonicalize()?).join(path);
+    if !exe.is_file() {
+        return Err(format!("[controls] {role} {name} not found; build it first").into());
+    }
+    Ok(exe.to_str().ok_or("non-UTF8 executable path")?.to_owned())
+}
 pub fn run(mut o: Options) -> Result<bool> {
     transport::check_depth()?;
     o.run_exe = Some(match o.run_exe {
         Some(path) => path.canonicalize()?,
         None => std::env::current_exe()?,
     });
-    for name in [&mut o.cli, &mut o.mcp].into_iter().flatten() {
-        *name = transport::resolve_executable(name)?
-            .to_str()
-            .ok_or("non-UTF8 executable path")?
-            .to_owned();
-    }
     let mut catalog = Catalog::load(&o.catalog)?;
+    let declared = &catalog.config.controls;
+    for (role, exe, args, from, from_args) in [
+        ("cli", &mut o.cli, &mut o.cli_arg, &declared.cli, &declared.cli_args),
+        ("mcp", &mut o.mcp, &mut o.mcp_arg, &declared.mcp, &declared.mcp_args),
+    ] {
+        // A flag replaces the catalog's executable and its arguments.
+        if let (None, Some(name)) = (&exe, from) {
+            *exe = Some(declared_executable(&catalog.directory, role, name)?);
+            if args.is_empty() {
+                args.clone_from(from_args);
+            }
+        }
+        if let Some(name) = exe {
+            *name = transport::resolve_executable(name)?
+                .to_str()
+                .ok_or("non-UTF8 executable path")?
+                .to_owned();
+        }
+    }
     let snapshot = if o.record.is_some() {
         let before = super::record::snapshot(&catalog, &o)?;
         catalog = Catalog::load(&o.catalog)?;
@@ -555,7 +586,10 @@ pub fn run(mut o: Options) -> Result<bool> {
             if c.steps.iter().any(|s| s.action.is_some())
                 && ((*via == "cli" && o.cli.is_none()) || (*via == "mcp" && o.mcp.is_none()))
             {
-                return Err(format!("missing --{via} executable").into());
+                return Err(format!(
+                    "missing --{via} executable (or [controls] {via} in catalog.toml)"
+                )
+                .into());
             }
             runs.push(
                 run_chain(&catalog, c, via, &o).map_err(|e| format!("{} [{via}]: {e}", c.id))?,
