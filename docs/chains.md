@@ -85,8 +85,22 @@ A `run` step invokes this Concordance binary with literal argv. A `do` step
 selects a catalog entry with a control and supplies its fields in `with`.
 The CLI uses the control's argv and optional JSON stdin. MCP uses its tool name
 and argument object. Executable paths and fixed startup arguments come from the
-caller. Use absolute paths for script arguments passed to an interpreter because
+caller or from `[controls]` in catalog.toml. Use absolute paths for script arguments passed to an interpreter because
 the working directory is the fixture. Treat catalogs you execute as code.
+
+An `edit` step changes one regular file in the working directory between other
+steps, for example to tamper with a record and prove the next step refuses it:
+
+```yaml
+- edit: {file: shop.json, replace: '"text":"set it"', with: '"text":"set It"'}
+- edit: {file: notes.txt, content: "written by the chain"}
+```
+
+`replace` must occur exactly once in the file; `content` writes the whole file
+(its directory must exist). The path stays inside the working directory and is
+never followed through a link. All fields accept `{name}` captures. An edit step
+takes no `with` or `keep` and expects only `files`, `unchanged` or
+`remains_absent`.
 
 CLI results are parsed as JSON when possible. Other results are text with final
 newlines removed. For `track --format json`, the result is the generated JSON
@@ -152,7 +166,7 @@ selected tool and interpreter directories. A Python script invoked through
 `uv run` can use the selected virtual environment's interpreter. A given clock
 also sets log timestamps to midnight UTC. Explicit command dates take precedence.
 
-The report identifies each step by its number and its control ID or `run`.
+The report identifies each step by its number and its control ID, `run` or `edit`.
 Argument values, standard input and full child results stay private. Failed
 comparisons report types, exit codes or lengths. Diagnostics mask credential
 values from the environment and remove credentials from URLs. MCP standard

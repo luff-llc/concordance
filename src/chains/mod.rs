@@ -54,12 +54,23 @@ struct Step {
     #[serde(rename = "do")]
     action: Option<String>,
     run: Option<Vec<String>>,
+    edit: Option<Edit>,
     #[serde(rename = "with", default)]
     fields: Map<Value>,
     #[serde(default)]
     keep: Map<JsonPath>,
     #[serde(default)]
     expect: ExpectTemplate,
+}
+/// Write `content`, or replace the one occurrence of `replace` with `with`, in a
+/// regular file inside the step's working directory.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    file: String,
+    content: Option<String>,
+    replace: Option<String>,
+    with: Option<String>,
 }
 fn default_timeout() -> u64 {
     30
@@ -406,7 +417,41 @@ impl Chain {
         }
         let mut vars = Map::new();
         for s in &self.steps {
+            if let Some(edit) = &s.edit {
+                if s.action.is_some() || s.run.is_some() {
+                    return Err("step requires one of do, run or edit".into());
+                }
+                if !s.keep.is_empty() || !s.fields.is_empty() {
+                    return Err("edit steps take no with or keep".into());
+                }
+                if !s.expect.rules.json.is_empty()
+                    || ["exit", "ok", "refused", "result", "result_file", "stdout", "stderr"]
+                        .iter()
+                        .any(|k| s.expect.get(k).is_some())
+                {
+                    return Err("edit steps expect only files, unchanged or remains_absent".into());
+                }
+                if !matches!(
+                    (&edit.content, &edit.replace, &edit.with),
+                    (Some(_), None, None) | (None, Some(_), Some(_))
+                ) {
+                    return Err("edit requires content, or replace with with".into());
+                }
+                if Path::new(&edit.file).components().any(|part| {
+                    !matches!(
+                        part,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    )
+                }) {
+                    return Err("edit file must stay inside the working directory".into());
+                }
+                substitute(
+                    &serde_json::json!([edit.file, edit.content, edit.replace, edit.with]),
+                    &vars,
+                )?;
+            }
             match (&s.action, &s.run) {
+                _ if s.edit.is_some() => {}
                 (Some(id), None) => {
                     let control = c
                         .entries
@@ -440,7 +485,7 @@ impl Chain {
                     return Err("refused applies only to do steps; use exit for run steps".into())
                 }
                 (None, Some(_)) => {}
-                _ => return Err("step requires one of do or run".into()),
+                _ => return Err("step requires one of do, run or edit".into()),
             }
             substitute(&serde_json::json!([s.run, s.fields]), &vars)?;
             s.expect.rules.validate(&vars)?;

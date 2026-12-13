@@ -112,6 +112,31 @@
     - run: [chain, run, optional, --format, json]
       expect: {exit: 0, json: {"$[0].steps[0].passed": true, "$[0].steps[1].passed": true}}
 
+# A chain can change a file between steps: here it breaks a catalog entry and
+# validation then refuses it. Replace text must occur exactly once, and an edit
+# cannot leave the working directory.
+- id: runner.edit
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner/edit}
+  steps:
+    - run: [validate, .]
+      expect: {exit: 0}
+    - edit: {file: fixture.yaml, replace: "impact: low", with: "impact: urgent"}
+      expect: {files: {fixture.yaml: {contains: "impact: urgent"}}}
+    - run: [validate, .]
+      expect: {exit: 1}
+    - edit: {file: fixture.yaml, replace: "impact: urgent", with: "impact: low"}
+      expect: {unchanged: [chains/edit.yaml]}
+    - run: [chain, run, ., --format, json]
+      expect: {exit: 1, json: {"$[0].steps[0].invocation": edit, "$[0].steps[0].error": "edit: replace must occur exactly once in the file"}}
+
+- id: runner.edit-escape
+  proves: [cli.chains]
+  given: {fixture: fixtures/runner/edit-escape}
+  steps:
+    - run: [chain, list, .]
+      expect: {exit: 2, stderr: {contains: "edit file must stay inside the working directory"}}
+
 - id: runner.crash-is-not-refusal
   proves: [cli.chains]
   given: {fixture: fixtures/runner}

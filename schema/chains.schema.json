@@ -177,6 +177,31 @@
           "required": [
             "run"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "expect": {
+              "$ref": "#/$defs/expect"
+            },
+            "timeout": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "Step deadline in seconds. Defaults to 30."},
+            "edit": {
+              "description": "Write content to, or replace the one occurrence of replace with with in, a regular file in the working directory.",
+              "type": "object",
+              "properties": {
+                "file": {"type": "string", "minLength": 1},
+                "content": {"type": "string"},
+                "replace": {"type": "string", "minLength": 1},
+                "with": {"type": "string"}
+              },
+              "additionalProperties": false,
+              "required": ["file"]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "edit"
+          ]
         }
       ]
     },

@@ -1,0 +1,5 @@
+- id: edit.missing-text
+  proves: [fixture.entry]
+  given: {fixture: ..}
+  steps:
+    - edit: {file: fixture.yaml, replace: "impact: urgent", with: "impact: low"}

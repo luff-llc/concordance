@@ -145,9 +145,13 @@ impl Read for StepFile {
 
 // Open relative to anchored directory handles, including for post-run files.
 // A replacement link or special file must never redirect or block an assertion.
-fn regular_file(root: &Path, name: &str, deadline: Instant) -> Result<BufReader<StepFile>> {
+fn anchored(
+    root: &Path,
+    name: &str,
+    options: &mut cap_primitives::fs::OpenOptions,
+) -> Result<fs::File> {
     use cap_fs_ext::{ambient_authority, FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
-    use cap_primitives::fs::{open, open_ambient_dir, open_dir_nofollow, OpenOptions};
+    use cap_primitives::fs::{open, open_ambient_dir, open_dir_nofollow};
 
     let path = relative(root, name)?;
     let tail = path.strip_prefix(root)?;
@@ -155,17 +159,45 @@ fn regular_file(root: &Path, name: &str, deadline: Instant) -> Result<BufReader<
     for part in tail.parent().ok_or("missing file name")?.components() {
         dir = open_dir_nofollow(&dir, Path::new(part.as_os_str()))?;
     }
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No).nonblock(true);
+    options.follow(FollowSymlinks::No).nonblock(true);
     let file = open(
         &dir,
         Path::new(tail.file_name().ok_or("missing file name")?),
-        &options,
+        options,
     )?;
     if !file.metadata()?.is_file() {
         return Err("file expectation requires a regular file".into());
     }
+    Ok(file)
+}
+
+fn regular_file(root: &Path, name: &str, deadline: Instant) -> Result<BufReader<StepFile>> {
+    let file = anchored(root, name, cap_primitives::fs::OpenOptions::new().read(true))?;
     Ok(BufReader::new(StepFile { file, deadline }))
+}
+
+/// An edit step writes or patches one regular file inside the working directory.
+fn edit_file(cwd: &Path, edit: &Edit, vars: &Map<Value>, deadline: Instant) -> Result<()> {
+    use std::io::Write;
+    let text = |s: &str| substitute(&json!(s), vars).map(|v| plain(&v));
+    let name = text(&edit.file)?;
+    let content = match (&edit.content, &edit.replace, &edit.with) {
+        (Some(content), None, None) => text(content)?,
+        (None, Some(old), Some(new)) => {
+            let (old, new) = (text(old)?, text(new)?);
+            let mut data = String::new();
+            regular_file(cwd, &name, deadline)?.read_to_string(&mut data)?;
+            if old.is_empty() || data.matches(&old).count() != 1 {
+                return Err("edit: replace must occur exactly once in the file".into());
+            }
+            data.replacen(&old, &new, 1)
+        }
+        _ => return Err("edit requires content, or replace with with".into()),
+    };
+    let mut options = cap_primitives::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    anchored(cwd, &name, &mut options)?.write_all(content.as_bytes())?;
+    Ok(())
 }
 
 fn file_digest(root: &Path, name: &str, deadline: Instant) -> Result<Option<[u8; 32]>> {
@@ -381,7 +413,11 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
     let mut stopped = false;
     let mut transport_error = false;
     for (i, s) in chain.steps.iter().enumerate() {
-        let invocation = json!(redact(s.action.as_deref().unwrap_or("run")));
+        let invocation = json!(redact(s.action.as_deref().unwrap_or(if s.edit.is_some() {
+            "edit"
+        } else {
+            "run"
+        })));
         let deadline = Instant::now() + Duration::from_secs(s.timeout.unwrap_or(chain.timeout));
         if stopped {
             rows.push(Row {
@@ -406,6 +442,27 @@ fn run_chain(catalog: &Catalog, chain: &Chain, via: &str, o: &Options) -> Result
                 continue;
             }
         };
+        if let Some(edit) = &s.edit {
+            let outcome = edit_file(cwd, edit, &vars, deadline).and_then(|()| {
+                let edited = Observation {
+                    result: Value::Null,
+                    exit: None,
+                    ok: true,
+                    refused: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                };
+                expectations(&e, &s.expect, &edited, cwd, before, &vars, deadline)
+            });
+            stopped = outcome.is_err();
+            rows.push(Row {
+                step: i + 1,
+                invocation,
+                passed: Some(outcome.is_ok()),
+                error: outcome.err().map(|e| diagnostic(&e.to_string())),
+            });
+            continue;
+        }
         let observed = (|| -> Result<Observation> {
             Ok(if let Some(run) = &s.run {
                 let args: Vec<String> = run
