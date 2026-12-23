@@ -1,0 +1,4 @@
+- id: fixture.invalid
+  proves: [fixture.unknown]
+  steps:
+    - run: [guide, .]

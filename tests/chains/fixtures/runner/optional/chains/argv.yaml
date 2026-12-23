@@ -1,0 +1,9 @@
+- id: optional.left-out
+  proves: [optional.echo]
+  steps:
+    - do: optional.echo
+      with: {word: set}
+      expect: {result: [echo, --word, set]}
+    - do: optional.echo
+      with: {word: set, copy: "set it"}
+      expect: {result: [echo, --word, set, --copy, set it]}

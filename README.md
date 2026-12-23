@@ -11,6 +11,10 @@ Project records state what holds at an exact commit (a claim) and what someone r
 against it (a check), in a portable YAML form any tool can write and verify.
 See [project records](docs/project-record.md).
 
+A catalog entry can also expose an executable control. `concordance controls`
+exports its form fields, CLI and MCP bindings, and declared access requirements. With `--serve`, a person can
+fill in the form and run the tool in a local browser. See [Interactive controls](docs/controls.md).
+
 A concordance is the index of every word in a book; the word also means agreement.
 This tool is both: a catalog of every feature and interaction in an app, and a check that
 each platform's native implementation agrees with it.
@@ -22,8 +26,18 @@ platform's status and the source and tests that prove it. Implementing agents re
 entries; UI tests on every platform share the same identifiers and journeys; reports show
 exactly what is missing where.
 
+## Install
+
 ```sh
-cargo install --path .
+cargo install --locked --git https://github.com/luff-llc/concordance concordance
+```
+
+Add `--branch <name>` to install an unmerged branch (for example the one that adds
+interaction chains) or `--rev <sha>` to pin a build; in a checkout, `cargo install --path .`.
+[The quickstart](docs/quickstart.md) describes a command-line tool's actions and proves them
+with a chain in any repository.
+
+```sh
 concordance validate path/to/catalog
 concordance validate path/to/catalog --root ios=../apple-reference --require-roots
 concordance report path/to/catalog --out parity.md

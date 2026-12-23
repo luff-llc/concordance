@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Concordance controls</title>
+<style>
+:root { color-scheme: light dark; --paper: #f8f7f2; --ink: #222923; --line: #b8beb5; --field: #fffefa; --accent: #264f40 }
+@media (prefers-color-scheme: dark) { :root { --paper: #19211d; --ink: #f0f2e9; --line: #617367; --field: #232e28; --accent: #b8d7c3 } }
+* { box-sizing: border-box }
+body { margin: 0 auto; padding: clamp(1.3rem,5vw,4rem); max-width: 54rem; background: var(--paper); color: var(--ink); font: 1rem/1.5 "Inter",system-ui,sans-serif }
+h1,h2 { font: normal clamp(2.8rem,7vw,4.8rem)/1.08 "Georgia",serif; letter-spacing: -.045em; margin: 0 0 1.5rem }
+h2 { font-size: 2rem; margin-bottom: .25rem }
+section { padding: 1.5rem 0; border-top: 1px solid var(--line) }
+p { margin: .45rem 0 1.5rem }
+label { display: grid; gap: .3rem; margin: 1rem 0; max-width: 34rem; font-weight: 550 }
+input,select,button { border: 1px solid var(--line); border-radius: .3rem; background: var(--field); color: var(--ink); padding: .6rem .8rem; font: inherit }
+input[type=checkbox] { width: 1.2rem; height: 1.2rem }
+button { background: var(--accent); color: var(--paper); border-color: var(--accent); cursor: pointer; font-weight: 600 }
+button:disabled { opacity: .65; cursor: wait }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+output { display: block; white-space: pre-wrap; overflow-wrap: anywhere }
+output:not(:empty) { border-left: 3px solid var(--accent); padding: .65rem 1rem; margin-top: 1rem; background: var(--field) }
+</style>
+<main><h1>Concordance controls</h1><div id="controls" aria-busy="true"></div></main>
+<script src="/controls.js" defer></script>
+</html>

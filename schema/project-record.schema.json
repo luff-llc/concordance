@@ -458,6 +458,88 @@
         },
         "notes": {
           "$ref": "#/$defs/text"
+        },
+        "chain_run": {
+          "$ref": "#/$defs/chain_run"
+        }
+      }
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "chain_run": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Scope and input digests of an interaction chain check. The runner refuses to write the check when the repository or named inputs differ between its two snapshots.",
+      "required": [
+        "scope",
+        "selectors",
+        "via",
+        "catalog",
+        "executed",
+        "omitted",
+        "worktree_sha256",
+        "index_sha256",
+        "inputs"
+      ],
+      "properties": {
+        "scope": {
+          "enum": [
+            "full",
+            "partial"
+          ]
+        },
+        "selectors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/record_id"
+          }
+        },
+        "via": {
+          "enum": [
+            "cli",
+            "mcp",
+            "both"
+          ]
+        },
+        "catalog": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/sha256"
+          }
+        },
+        "executed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "cli",
+                "mcp"
+              ]
+            }
+          }
+        },
+        "omitted": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/record_id"
+          }
+        },
+        "worktree_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "index_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/sha256"
+          }
         }
       }
     }

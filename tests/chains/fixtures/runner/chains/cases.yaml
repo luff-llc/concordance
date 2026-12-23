@@ -1,0 +1,57 @@
+- id: fixture.pass
+  proves: [fixture.entry]
+  given: {fixture: ..}
+  steps:
+    - run: [entry, ., fixture.entry, --format, json]
+      expect: {json: {"$.id": fixture.entry}, unchanged: [catalog/fixture.yaml]}
+
+- id: fixture.fail
+  proves: [fixture.entry]
+  given: {fixture: ..}
+  steps:
+    - run: [entry, ., fixture.entry, --format, json]
+      expect: {json: {"$.id": fixture.wrong}}
+    - run: [guide, .]
+
+- id: fixture.keep
+  proves: [fixture.entry]
+  given: {fixture: ..}
+  steps:
+    - run: [entry, ., fixture.entry, --format, json]
+      keep: {entry: "$.id", title: "$.title"}
+    - run: [entry, ., "{entry}", --format, json]
+      expect:
+        json: {"$.id": "{entry}"}
+        files:
+          selectors.json:
+            json:
+              "$[id=1].label": number
+              '$[id="1"].label': text
+              "$[id={title}].label": title
+
+- id: fixture.ambiguous
+  proves: [fixture.entry]
+  given: {fixture: ..}
+  steps:
+    - run: [entry, ., fixture.entry, --format, json]
+      expect: {files: {selectors.json: {json: {"$[id=shared].label": first}}}}
+
+- id: fixture.missing-file
+  proves: [fixture.entry]
+  steps:
+    - run: [--version]
+      expect: {unchanged: [missing.txt]}
+
+- id: fixture.file-mismatch
+  proves: [fixture.entry]
+  given: {fixture: ..}
+  steps:
+    - run: [--version]
+      expect: {files: {selectors.json: {contains: missing-label}}}
+
+- id: fixture.missing-capture
+  proves: [fixture.entry]
+  given: {fixture: ..}
+  steps:
+    - run: [entry, ., fixture.entry, --format, json]
+      keep: {title: "$.missing"}

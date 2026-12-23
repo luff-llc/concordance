@@ -1,0 +1,75 @@
+- id: cli.init
+  title: Preview catalog adoption
+  summary: Preview catalog adoption for a synthetic repository.
+  surfaces: [cli]
+  interactions: [{trigger: Invoke init, result: Preview catalog adoption}]
+  states: [ready]
+  settings: []
+  data: {reads: [catalog], writes: []}
+  copy: []
+  accessibility: {label: Preview catalog adoption, identifier: cli.init, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: A repository, when: Invoke init, then: Preview catalog adoption}]
+- id: cli.inventory
+  title: List native implementation evidence
+  summary: List native implementation evidence for a synthetic repository.
+  surfaces: [cli]
+  interactions: [{trigger: Invoke inventory, result: List native implementation evidence}]
+  states: [ready]
+  settings: []
+  data: {reads: [catalog], writes: []}
+  copy: []
+  accessibility: {label: List native implementation evidence, identifier: cli.inventory, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: A repository, when: Invoke inventory, then: List native implementation evidence}]
+- id: cli.guide
+  title: Print the adoption guide
+  summary: Print the adoption guide for a synthetic repository.
+  surfaces: [cli]
+  interactions: [{trigger: Invoke guide, result: Print the adoption guide}]
+  states: [ready]
+  settings: []
+  data: {reads: [catalog], writes: []}
+  copy: []
+  accessibility: {label: Print the adoption guide, identifier: cli.guide, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: A repository, when: Invoke guide, then: Print the adoption guide}]
+- id: cli.log
+  title: Record tracker facts
+  summary: Record tracker facts for a synthetic repository.
+  surfaces: [cli]
+  interactions: [{trigger: Invoke log, result: Record tracker facts}]
+  states: [ready]
+  settings: []
+  data: {reads: [catalog], writes: []}
+  copy: []
+  accessibility: {label: Record tracker facts, identifier: cli.log, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: A repository, when: Invoke log, then: Record tracker facts}]
+- id: cli.chains
+  title: Run interaction chains
+  summary: List chains, validate their claims and report each step's outcome.
+  surfaces: [cli]
+  interactions: [{trigger: Run a chain, result: See the outcome of each step}]
+  states: [ready]
+  settings: []
+  data: {reads: [catalog], writes: []}
+  copy: []
+  accessibility: {label: Run interaction chains, identifier: cli.chains, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: A chain with a wrong expectation, when: Run the chain, then: Identify the failed step}]

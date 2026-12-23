@@ -1,0 +1,7 @@
+[
+  {"id": 1, "label": "number"},
+  {"id": "1", "label": "text"},
+  {"id": "Run chains [preview]", "label": "title"},
+  {"id": "shared", "label": "first"},
+  {"id": "shared", "label": "second"}
+]

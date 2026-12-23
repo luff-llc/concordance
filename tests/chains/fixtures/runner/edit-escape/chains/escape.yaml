@@ -1,0 +1,4 @@
+- id: edit.escape
+  proves: [fixture.entry]
+  steps:
+    - edit: {file: ../outside.txt, content: "written outside"}

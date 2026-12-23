@@ -1,0 +1,20 @@
+- id: transport.probe
+  title: Observe the step transport
+  summary: Exercise a finite delay, a fixed output size, and the child environment.
+  surfaces: [cli]
+  interactions: [{trigger: Submit a probe, result: Observe the runner limit or process environment}]
+  control:
+    inputs:
+      - {name: mode, label: Mode, type: string, choices: [delay, output, stderr-output, environment, verify-cleanup]}
+    argv: [{input: mode}]
+    tool: probe
+  states: [ready]
+  settings: []
+  data: {reads: [], writes: []}
+  copy: []
+  accessibility: {label: Transport probe, identifier: transport.probe, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: A bounded step, when: The probe runs, then: Observe its limits and environment}]

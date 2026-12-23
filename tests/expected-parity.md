@@ -63,3 +63,10 @@ These entries have no iOS counterpart and are excluded from the iOS parity total
 - Android implemented/partial entries without linked tests: 1.
 - Native implementations preserve behavior contracts using each platform's own UI conventions.
 - See [README](README.md) for status rules, exclusions, source roots, and audit limitations.
+
+## Acceptance coverage
+
+- `library.open-library`: acceptance prose only
+- `reader.native-menu`: acceptance prose only
+- `reader.open-book`: acceptance prose only
+- `search.find-book`: acceptance prose only

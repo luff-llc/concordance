@@ -77,3 +77,9 @@ Entries that name a declared surface, per platform: implemented over total, veri
 | `car` | Android | `car.browse` | partial | No search. |
 | `notification` | Android | `player.resume` | partial | No chapter title in the notification. |
 | `widget.small` | Android | `widgets.now-playing` | missing | No 2×2 provider. |
+
+## Acceptance coverage
+
+- `car.browse`: acceptance prose only
+- `player.resume`: acceptance prose only
+- `widgets.now-playing`: acceptance prose only

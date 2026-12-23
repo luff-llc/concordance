@@ -538,6 +538,8 @@ impl Catalog {
 
     /// Build the tracker view. `today` (YYYY-MM-DD) adds overdue flags and upcoming windows.
     pub fn track(&self, today: Option<&str>) -> Result<TrackView> {
+        let clock = crate::continuous::clock_date();
+        let today = today.or(clock.as_deref());
         let today_day =
             match today {
                 Some(text) => Some(calendar_day(text).ok_or_else(|| {

@@ -1,0 +1,15 @@
+- id: fixture.entry
+  title: Run interaction chains
+  summary: List chains, validate their claims and report each step's outcome.
+  surfaces: [cli]
+  interactions: [{trigger: Run a chain, result: See the outcome of each step}]
+  states: [ready]
+  settings: []
+  data: {reads: [catalog], writes: []}
+  copy: []
+  accessibility: {label: Run interaction chains, identifier: fixture.entry, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: A chain with a wrong expectation, when: Run the chain, then: Identify the failed step}]
