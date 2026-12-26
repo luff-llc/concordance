@@ -84,6 +84,12 @@ pub struct Input {
     pub required: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
+    /// What each item of a list has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub of: Vec<Input>,
+    /// How many items a list may have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub most: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -92,7 +98,14 @@ pub enum InputType {
     String,
     Integer,
     Boolean,
+    /// A web address. For an agent's action only.
+    Address,
+    /// Items with inputs of their own. For an agent's action only.
+    List,
 }
+
+/// The most items one press may bring.
+const MAX_ITEMS: usize = 200;
 
 fn required() -> bool {
     true
@@ -118,6 +131,14 @@ impl Control {
     pub(crate) fn validate(&self, entry: &str, report: &mut ValidationReport) {
         let mut error = |message: String| report.error("control", entry, "", "control", &message);
         let names = check_inputs(&self.inputs, &mut error);
+        for field in &self.inputs {
+            if matches!(field.kind, InputType::Address | InputType::List) {
+                error(format!(
+                    "input {}: only agent.inputs take an address or a list",
+                    field.name
+                ));
+            }
+        }
         if self.stdin.is_some() && self.argv.is_none() {
             error("stdin requires a CLI argument vector".into());
         }
@@ -196,6 +217,23 @@ pub(crate) fn check_inputs<'a>(
         }
         if !field.choices.is_empty() && field.kind != InputType::String {
             error(format!("choices require a string input: {}", field.name));
+        }
+        if field.kind == InputType::List {
+            if field.of.is_empty() {
+                error(format!("list input {} needs of", field.name));
+            }
+            if field.of.iter().any(|item| item.kind == InputType::List) {
+                error(format!("list input {} holds another list", field.name));
+            }
+            if field
+                .most
+                .is_some_and(|most| !(1..=MAX_ITEMS).contains(&most))
+            {
+                error(format!("most of {} must be 1 to {MAX_ITEMS}", field.name));
+            }
+            check_inputs(&field.of, error);
+        } else if !field.of.is_empty() || field.most.is_some() {
+            error(format!("of and most require a list input: {}", field.name));
         }
     }
     names

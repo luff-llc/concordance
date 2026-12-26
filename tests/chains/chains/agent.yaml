@@ -337,3 +337,54 @@
       expect: {exit: 0}
     - run: [area, ., --section, "links", --name, "Save links"]
       expect: {exit: 1, stdout: {not_contains: colophon}, stderr: {contains: "is longer than 64 characters; shorten the section or the action"}}
+
+# What Colophon's own area-reading.json holds (crates/colophon-agent/conformance): a section of the
+# library, a card, a whole list, the app's page, and one press that writes two kinds.
+- id: agent.list-card-and-page
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "    action: add_link\n    inputs:\n      - {name: url, label: Address, type: string}\n      - {name: title, label: Title, type: string, required: false}\n", with: "    action: add_link\n    card: true\n    inputs:\n      - name: links\n        label: Links\n        type: list\n        most: 50\n        of:\n          - {name: url, label: Address, type: address}\n          - {name: title, label: Title, type: string, required: false}\n"}
+    - edit: {file: catalog/links.yaml, replace: "{who: agent, does: suggest, action: send}", with: "{who: person, does: open, action: open_app}"}
+    - edit: {file: catalog/links.yaml, replace: "writes: [reading list]", with: "writes: []"}
+    - edit: {file: catalog/links.yaml, replace: "    writes: {kind: link, fields: [url, title]}\n", with: "    writes: [{kind: link, fields: [url, title]}, {kind: reading, fields: [saved]}]\n"}
+    - run: [validate, .]
+      expect: {exit: 0}
+    - run: [area, ., --section, links, --library, reading.saved, --name, Save links]
+      expect:
+        exit: 0
+        result:
+          format: colophon/area/1
+          section: links
+          library: reading.saved
+          name: Save links
+          controls:
+            add_link: {who: agent, does: draft, card: true, control: links.add, label: Add a link, inputs: [{name: links, label: Links, type: list, most: 50, of: [{name: url, label: Address, type: address}, {name: title, label: Title, type: string, required: false}]}]}
+            open_app: {who: person, does: open, control: links.send, label: Send to the reading app}
+            save: {who: person, does: save, control: links.save, label: Save, writes: [{kind: link, fields: [url, title]}, {kind: reading, fields: [saved]}]}
+            tick_link: {who: agent, does: draft, control: links.tick, label: Tick or untick a link, inputs: [{name: link, label: Link, type: string}, {name: "on", label: Ticked, type: boolean}]}
+    - run: [area, ., --section, links, --library, reading_, --name, Save links]
+      expect: {exit: 1, stderr: {contains: "must be a section of a library"}}
+
+- id: agent.list-card-and-page-refused
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "{who: agent, does: suggest, action: send}", with: "{who: agent, does: open, action: send}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "open needs who: person"}}
+    - edit: {file: catalog/links.yaml, replace: "who: agent, does: open", with: "who: agent, does: undo"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "undo needs who: person"}}
+    - edit: {file: catalog/links.yaml, replace: "who: agent, does: undo", with: "who: agent, does: open"}
+    - edit: {file: catalog/links.yaml, replace: "{who: agent, does: open, action: send}", with: "{who: person, does: open, action: send, card: true, writes: {kind: link, fields: [url]}}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "card is for an action that an agent calls"}}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "open changes no record the app keeps"}}
+    - edit: {file: catalog/links.yaml, replace: "    writes: {kind: link, fields: [url, title]}\n", with: "    writes: [{kind: link, fields: [url]}, {kind: link, fields: [title]}]\n"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "writes names 1 to 8 kinds, each once"}}
+    - edit: {file: catalog/links.yaml, replace: "{name: url, label: Address, type: string}", with: "{name: url, label: Address, type: list, of: [{name: a, label: A, type: list, of: [{name: b, label: B, type: string}]}]}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "list input url holds another list"}}

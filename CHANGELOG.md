@@ -7,6 +7,9 @@
   `colophon/area/1` document. On a surface where an agent may call anything, `validate`
   refuses an entry that writes data without the field. Catalogs that let no agent call
   anything are unchanged. See `docs/format.md` and `examples/agent-area`.
+- `agent` also takes `does: open` (the app's own page), `decline` and `undo` (all three the person's), `card`, `writes` with
+  several kinds, and inputs of the types `address` and `list`. `concordance area --library`
+  names the section of the library.
 - Platform scope: `applies_to` on entries and screens names the platforms a feature or
   screen exists on. Platforms outside it need no record or capture and read as
   not-applicable everywhere; entries outside the report target get no report row.
