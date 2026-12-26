@@ -64,10 +64,10 @@
   acceptance: [{given: Two links with one ticked, when: Press Save, then: The ticked one is saved}]
 - id: links.send-links
   title: Send the ticked links
-  summary: Hand the ticked links to the reading app.
+  summary: Suggest the ticked links to the reading app.
   surfaces: [save-links]
-  interactions: [{trigger: Press Send, result: The reading app has the links}]
-  agent: {who: person, does: send, action: send}
+  interactions: [{trigger: Press Send, result: The reading app has them as a suggestion}]
+  agent: {who: agent, does: suggest, action: send}
   states: [ready]
   settings: []
   data: {reads: [], writes: [reading list]}
@@ -77,7 +77,7 @@
   depends_on: []
   impact: low
   platforms: {local: {status: implemented}}
-  acceptance: [{given: A ticked link, when: Press Send, then: The reading app lists it}]
+  acceptance: [{given: A ticked link, when: Press Send, then: The reading app asks whether to save it}]
 - id: links.count-links
   title: Count the links
   summary: Show how many links are ticked.

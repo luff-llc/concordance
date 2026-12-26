@@ -229,6 +229,9 @@ The agent calls the action by name and the app lights up the control with that
 `accessibility.identifier`; nothing is clicked for the person. `writes` lets a later replay
 find the control that made a change.
 
+`does` says what the control does. `look`, `draft` and `suggest` change no record the app keeps, so
+they take no `writes`, and only they may be an agent's.
+
 Say `who: person` where a control writes data but is not for agents. Once an agent may call
 anything on a surface, `validate` asks this of every entry there with `data.writes`, so a
 control nobody thought about is an error instead of a guess. Entries that only read need no

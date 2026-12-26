@@ -34,6 +34,7 @@
       expect: {exit: 1, stderr: {contains: "links.save-links  save-links: writes data on a surface where an agent may call links.add-link; add an agent field"}}
     - edit: {file: catalog/links.yaml, replace: "    who: agent\n    does: draft\n    action: add_link\n", with: "    who: person\n    does: draft\n    action: add_link\n"}
     - edit: {file: catalog/links.yaml, replace: "    who: agent\n    does: draft\n    action: tick_link\n", with: "    who: person\n    does: draft\n    action: tick_link\n"}
+    - edit: {file: catalog/links.yaml, replace: "{who: agent, does: suggest,", with: "{who: person, does: suggest,"}
     - run: [validate, .]
       expect: {exit: 0}
 
@@ -54,8 +55,8 @@
   proves: [cli.area]
   given: {fixture: ../../../examples/agent-area}
   steps:
-    - edit: {file: catalog/links.yaml, replace: "  summary: Hand the ticked links to the reading app.\n  surfaces: [save-links]", with: "  summary: Hand the ticked links to the reading app.\n  surfaces: [share-sheet]"}
-    - edit: {file: catalog/links.yaml, replace: "does: send, action: send}", with: "does: send, action: add_link}"}
+    - edit: {file: catalog/links.yaml, replace: "  summary: Suggest the ticked links to the reading app.\n  surfaces: [save-links]", with: "  summary: Suggest the ticked links to the reading app.\n  surfaces: [share-sheet]"}
+    - edit: {file: catalog/links.yaml, replace: "who: agent, does: suggest, action: send}", with: "who: person, does: send, action: add_link}"}
     - run: [validate, .]
       expect: {exit: 0}
     - run: [area, ., --section, "links", --name, "Save links"]
@@ -76,7 +77,7 @@
   given: {fixture: ../../../examples/agent-area}
   steps:
     - edit: {file: catalog/links.yaml, replace: "  agent:\n    who: person\n    does: save\n    action: save\n    writes: {kind: link, fields: [url, title]}\n", with: ""}
-    - edit: {file: catalog/links.yaml, replace: "  agent: {who: person, does: send, action: send}\n", with: ""}
+    - edit: {file: catalog/links.yaml, replace: "  agent: {who: agent, does: suggest, action: send}\n", with: ""}
     - edit: {file: catalog/links.yaml, replace: "  agent:\n    who: agent\n    does: draft\n    action: add_link\n    inputs:\n      - {name: url, label: Address, type: string}\n      - {name: title, label: Title, type: string, required: false}\n", with: ""}
     - edit: {file: catalog/links.yaml, replace: "  agent:\n    who: agent\n    does: draft\n    action: tick_link\n    inputs:\n      - {name: link, label: Link, type: string}\n      - {name: \"on\", label: Ticked, type: boolean}\n", with: ""}
     - run: [validate, .]
@@ -88,7 +89,7 @@
   proves: [cli.area]
   given: {fixture: ../../../examples/agent-area}
   steps:
-    - edit: {file: catalog/links.yaml, replace: "does: send, action: send}", with: "does: send, action: save}"}
+    - edit: {file: catalog/links.yaml, replace: "who: agent, does: suggest, action: send}", with: "who: person, does: send, action: save}"}
     - run: [validate, .]
       expect: {exit: 1, stderr: {contains: "links.send-links  save-links: action save is already that of links.save-links"}}
 
@@ -100,15 +101,15 @@
     - edit: {file: catalog/links.yaml, replace: "identifier: links.tick", with: "identifier: links.add"}
     - run: [validate, .]
       expect: {exit: 0}
-    - edit: {file: catalog/links.yaml, replace: "identifier: links.send", with: "identifier: links.add"}
+    - edit: {file: catalog/links.yaml, replace: "identifier: links.send", with: "identifier: links.save"}
     - run: [validate, .]
-      expect: {exit: 1, stderr: {contains: "links.send-links  save-links: control links.add is also that of links.add-link; one that an agent may call"}}
+      expect: {exit: 1, stderr: {contains: "links.send-links  save-links: control links.save is also that of links.save-links; one that an agent may call"}}
 
 - id: agent.person-only
   proves: [cli.area]
   given: {fixture: ../../../examples/agent-area}
   steps:
-    - edit: {file: catalog/links.yaml, replace: "who: person, does: send, action: send}", with: "who: agent, does: save, action: send}"}
+    - edit: {file: catalog/links.yaml, replace: "who: agent, does: suggest, action: send}", with: "who: agent, does: save, action: send}"}
     - run: [validate, .]
       expect: {exit: 1, stderr: {contains: "an agent may only look, draft or suggest; save needs who: person"}}
     - edit: {file: catalog/links.yaml, replace: "does: save, action: send}", with: "does: send, action: send}"}
@@ -134,14 +135,14 @@
   proves: [cli.area]
   given: {fixture: ../../../examples/agent-area}
   steps:
-    - edit: {file: catalog/links.yaml, replace: "does: send, action: send}", with: "does: look, action: send}"}
+    - edit: {file: catalog/links.yaml, replace: "who: agent, does: suggest, action: send}", with: "who: person, does: look, action: send}"}
     - run: [validate, .]
       expect: {exit: 1, stderr: {contains: "look saves nothing, so data.writes must be []"}}
     - edit: {file: catalog/links.yaml, replace: "does: look, action: send}", with: "does: draft, action: send, writes: {kind: link, fields: [sent]}}"}
     - run: [validate, .]
       expect: {exit: 1, stderr: {contains: "draft saves nothing, so data.writes must be []"}}
     - run: [validate, .]
-      expect: {exit: 1, stderr: {contains: "draft saves nothing, so it takes no writes"}}
+      expect: {exit: 1, stderr: {contains: "draft changes no record the app keeps, so it takes no writes"}}
 
 - id: agent.closed
   proves: [cli.area]
@@ -155,7 +156,7 @@
   proves: [cli.area]
   given: {fixture: ../../../examples/agent-area}
   steps:
-    - edit: {file: catalog/links.yaml, replace: "{who: person, does: send, action: send}", with: "{who: robot, does: send, action: send}"}
+    - edit: {file: catalog/links.yaml, replace: "{who: agent, does: suggest, action: send}", with: "{who: robot, does: send, action: send}"}
     - run: [validate, .]
       expect: {exit: 1, stderr: {contains: ".agent.who: invalid value"}}
 
@@ -163,7 +164,7 @@
   proves: [cli.area]
   given: {fixture: ../../../examples/agent-area}
   steps:
-    - edit: {file: catalog/links.yaml, replace: "{who: person, does: send, action: send}", with: "{who: person, does: print, action: send}"}
+    - edit: {file: catalog/links.yaml, replace: "{who: agent, does: suggest, action: send}", with: "{who: person, does: print, action: send}"}
     - run: [validate, .]
       expect: {exit: 1, stderr: {contains: ".agent.does: invalid value"}}
 
@@ -171,7 +172,7 @@
   proves: [cli.area]
   given: {fixture: ../../../examples/agent-area}
   steps:
-    - edit: {file: catalog/links.yaml, replace: "{who: person, does: send, action: send}", with: "{who: person, does: send}"}
+    - edit: {file: catalog/links.yaml, replace: "{who: agent, does: suggest, action: send}", with: "{who: person, does: send}"}
     - run: [validate, .]
       expect: {exit: 1, stderr: {contains: ".agent: missing required field action"}}
 

@@ -1,7 +1,7 @@
 # An agent area
 
-A page that saves links. An agent may add and tick links on the page; sending and saving
-them is the person's. From the Concordance source checkout:
+A page that saves links. An agent may add and tick links on the page and suggest them to the
+reading app; saving them is the person's. From the Concordance source checkout:
 
 ```sh
 concordance area examples/agent-area --section links --name "Save links"

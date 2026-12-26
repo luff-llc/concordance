@@ -14,7 +14,6 @@ const MAX_NAME: usize = 64;
 const MAX_ACTION: usize = MAX_NAME - "s__".len();
 const MAX_IDENTIFIER: usize = 128;
 const MAX_LINE: usize = 200;
-const MAX_VALUE: usize = 4000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -108,7 +107,14 @@ fn hidden(c: char) -> bool {
         '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
         | '\u{180B}'..='\u{180F}' | '\u{200B}' | '\u{200C}' | '\u{200E}' | '\u{200F}'
         | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FEFF}'
-        | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
+        | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E007F}')
+}
+
+/// Characters that show nothing by themselves.
+fn blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c, '\u{200D}' | '\u{2800}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 /// Whether U+200C changes how a word with this letter looks: Arabic and its relatives, and the
@@ -124,7 +130,7 @@ fn joins(c: Option<&char>) -> bool {
 
 /// Why a text is not one plain line of at most `max` code points.
 fn line_problem(text: &str, max: usize) -> Option<String> {
-    if text.chars().all(|c| c.is_whitespace() || c == '\u{200D}') {
+    if text.chars().all(blank) {
         return Some("must not be blank".into());
     }
     let all: Vec<char> = text.chars().collect();
@@ -161,13 +167,11 @@ impl Agent {
                 "an agent may only look, draft or suggest; {does} needs who: person"
             ));
         }
-        if self.does.saves_nothing() {
-            if !entry.data.writes.is_empty() {
-                error(format!("{does} saves nothing, so data.writes must be []"));
-            }
-            if self.writes.is_some() {
-                error(format!("{does} saves nothing, so it takes no writes"));
-            }
+        if self.does.saves_nothing() && !entry.data.writes.is_empty() {
+            error(format!("{does} saves nothing, so data.writes must be []"));
+        }
+        if self.does.open_to_agents() && self.writes.is_some() {
+            error(format!("{does} changes no record the app keeps, so it takes no writes"));
         }
         if self.action.len() > MAX_ACTION {
             error(format!("action is longer than {MAX_ACTION} characters"));
@@ -193,11 +197,7 @@ impl Agent {
                 MAX_LINE,
             );
             for choice in &input.choices {
-                line(
-                    &format!("choice of input {}", input.name),
-                    choice,
-                    MAX_VALUE,
-                );
+                line(&format!("choice of input {}", input.name), choice, MAX_LINE);
             }
         }
         if let Some(writes) = &self.writes {
@@ -380,6 +380,35 @@ mod tests {
         for c in "\0\t\n\r\u{7F}\u{85}\u{2028}\u{2029}\u{AD}\u{34F}\u{61C}\u{115F}\u{1160}\u{17B4}\u{17B5}\u{180B}\u{180F}\u{200B}\u{200C}\u{200E}\u{200F}\u{202A}\u{202E}\u{2060}\u{2066}\u{2069}\u{3164}\u{FEFF}\u{FFA0}\u{FFF9}\u{FFFB}\u{E0001}\u{E007F}".chars() {
             assert!(line_problem(&format!("a{c}b"), MAX_LINE).is_some(), "{c:?}");
         }
+    }
+
+    /// The text rules are Colophon's. Its table of cards lists the characters, and this repository
+    /// keeps a copy: `vendor/colophon-cards.json`, from the commit in the file beside it.
+    #[test]
+    fn hidden_and_blank_are_what_colophon_says() -> Result<()> {
+        let table: Value = serde_json::from_str(include_str!("../vendor/colophon-cards.json"))?;
+        let listed = |name: &str| -> Vec<std::ops::RangeInclusive<u32>> {
+            let point = |s: &str| u32::from_str_radix(s, 16).unwrap_or_default();
+            let ranges = table["characters"][name].as_array().into_iter().flatten();
+            ranges
+                .filter_map(Value::as_str)
+                .map(|r| {
+                    let (from, to) = r.split_once('-').unwrap_or((r, r));
+                    point(from)..=point(to)
+                })
+                .collect()
+        };
+        let (hides, blanks) = (listed("hidden"), listed("blank"));
+        assert!(!hides.is_empty() && !blanks.is_empty());
+        let among = |list: &[std::ops::RangeInclusive<u32>], c: char| {
+            list.iter().any(|r| r.contains(&u32::from(c)))
+        };
+        for c in '\0'..=char::MAX {
+            assert_eq!(hidden(c), among(&hides, c), "{c:?}");
+            assert_eq!(blank(c), c.is_whitespace() || among(&blanks, c), "{c:?}");
+        }
+        assert_eq!(table["limits"]["line"], MAX_LINE);
+        Ok(())
     }
 
     #[test]
