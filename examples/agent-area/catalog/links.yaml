@@ -1,0 +1,95 @@
+- id: links.add-link
+  title: Add a link
+  summary: Put a link on the page without saving it.
+  surfaces: [save-links]
+  interactions: [{trigger: Enter an address, result: The link is listed and ticked}]
+  agent:
+    who: agent
+    does: draft
+    action: add_link
+    inputs:
+      - {name: url, label: Address, type: string}
+      - {name: title, label: Title, type: string, required: false}
+  states: [ready]
+  settings: []
+  data: {reads: [], writes: []}
+  copy: []
+  accessibility: {label: Add a link, identifier: links.add, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: An empty page, when: Add an address, then: It is listed and nothing is saved}]
+- id: links.tick-link
+  title: Tick or untick a link
+  summary: Choose which listed links to save or send.
+  surfaces: [save-links]
+  interactions: [{trigger: Tick a link, result: The link is chosen}]
+  agent:
+    who: agent
+    does: draft
+    action: tick_link
+    inputs:
+      - {name: link, label: Link, type: string}
+      - {name: "on", label: Ticked, type: boolean}
+  states: [ready]
+  settings: []
+  data: {reads: [], writes: []}
+  copy: []
+  accessibility: {label: Tick or untick a link, identifier: links.tick, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: A ticked link, when: Untick it, then: It is no longer chosen}]
+- id: links.save-links
+  title: Save the ticked links
+  summary: Keep the ticked links.
+  surfaces: [save-links]
+  interactions: [{trigger: Press Save, result: The ticked links are saved}]
+  agent:
+    who: person
+    does: save
+    action: save
+    writes: {kind: link, fields: [url, title]}
+  states: [ready]
+  settings: []
+  data: {reads: [], writes: [link]}
+  copy: []
+  accessibility: {label: Save, identifier: links.save, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: Two links with one ticked, when: Press Save, then: The ticked one is saved}]
+- id: links.send-links
+  title: Send the ticked links
+  summary: Hand the ticked links to the reading app.
+  surfaces: [save-links]
+  interactions: [{trigger: Press Send, result: The reading app has the links}]
+  agent: {who: person, does: send, action: send}
+  states: [ready]
+  settings: []
+  data: {reads: [], writes: [reading list]}
+  copy: []
+  accessibility: {label: Send to the reading app, identifier: links.send, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: A ticked link, when: Press Send, then: The reading app lists it}]
+- id: links.count-links
+  title: Count the links
+  summary: Show how many links are ticked.
+  surfaces: [save-links]
+  interactions: [{trigger: Tick a link, result: The count changes}]
+  states: [ready]
+  settings: []
+  data: {reads: [link], writes: []}
+  copy: []
+  accessibility: {label: Ticked links, identifier: links.count, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: Two ticked links, when: Untick one, then: The count is 1}]

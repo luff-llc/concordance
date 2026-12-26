@@ -43,6 +43,21 @@
   impact: low
   platforms: {local: {status: implemented}}
   acceptance: [{given: A repository, when: Invoke guide, then: Print the adoption guide}]
+- id: cli.area
+  title: Print an agent area
+  summary: Check who may use each control, an agent or only the person, and print the area document.
+  surfaces: [cli]
+  interactions: [{trigger: Invoke area, result: Print the area document}]
+  states: [ready]
+  settings: []
+  data: {reads: [catalog], writes: []}
+  copy: []
+  accessibility: {label: Print an agent area, identifier: cli.area, notes: []}
+  design: []
+  depends_on: []
+  impact: low
+  platforms: {local: {status: implemented}}
+  acceptance: [{given: A catalog whose entries say who may use them, when: Invoke area, then: Print the document an app and its agents read}]
 - id: cli.log
   title: Record tracker facts
   summary: Record tracker facts for a synthetic repository.

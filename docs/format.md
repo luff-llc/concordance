@@ -210,6 +210,39 @@ Optional `shared_with` names the same feature in other apps of a suite, as
 checks only the syntax; `concordance suite` resolves the references. See
 [Tracker](tracker.md#shared-features).
 
+## Who may use a control
+
+On a page that a person and an agent share, the optional `agent` field says who may use the
+entry's control and what it does:
+
+```yaml
+  data: {reads: [], writes: [link]}
+  accessibility: {label: Save, identifier: links.save, notes: []}
+  agent:
+    who: person
+    does: save
+    action: save
+    writes: {kind: link, fields: [url, title]}
+```
+
+The agent calls the action by name and the app lights up the control with that
+`accessibility.identifier`; nothing is clicked for the person. `writes` lets a later replay
+find the control that made a change.
+
+Say `who: person` where a control writes data but is not for agents. Once an agent may call
+anything on a surface, `validate` asks this of every entry there with `data.writes`, so a
+control nobody thought about is an error instead of a guess. Entries that only read need no
+field, and neither do catalogs in which no agent may call anything.
+
+```sh
+concordance area examples/agent-area --section links --name "Save links"
+```
+
+prints the `colophon/area/1` document that [Colophon](https://github.com/luff-llc/colophon)
+reads, from the entries that have the field. This area is not an area file: it may take
+entries from several, and `--surface` limits it to one surface. See the
+[example](../examples/agent-area/README.md).
+
 ## Surfaces
 
 System surfaces outside the app (widget sizes, Control Center, quick actions, the watch,

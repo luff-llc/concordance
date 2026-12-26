@@ -1,4 +1,5 @@
 //! Product behavior catalogs shared by native implementations and their tests.
+pub mod agent;
 pub mod chains;
 mod continuous;
 pub mod controls;
@@ -384,6 +385,7 @@ impl Catalog {
         }
         catalog.check_work_state(&mut report);
         catalog.check_surfaces(&mut report);
+        catalog.check_agents(&mut report);
         catalog.load_tracker(&mut report);
         report.sort();
         Ok((catalog, report))

@@ -87,6 +87,19 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Print the colophon/area/1 document of the entries with an `agent` field.
+    Area {
+        dir: PathBuf,
+        /// Prefix of every tool name (`section__action`).
+        #[arg(long)]
+        section: String,
+        /// The area's name, shown to people.
+        #[arg(long)]
+        name: String,
+        /// Take only the entries on this surface.
+        #[arg(long)]
+        surface: Option<String>,
+    },
     /// Export interactive controls as JSON or serve their local browser UI.
     Controls {
         dir: PathBuf,
@@ -933,6 +946,15 @@ fn run(cli: Cli) -> Result<()> {
                 shell_word(&out.display().to_string())
             );
             write_or_check(&out, &content, check, "track", &regenerate)?;
+        }
+        Command::Area {
+            dir,
+            section,
+            name,
+            surface,
+        } => {
+            let area = Catalog::load(dir)?.agent_area(&section, &name, surface.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&area)?);
         }
         Command::Controls {
             dir,

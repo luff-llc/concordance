@@ -232,6 +232,9 @@ pub struct Entry {
     pub interactions: Vec<Interaction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<crate::controls::Control>,
+    /// Who may use the control (an agent, or only the person) and what it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::agent::Agent>,
     pub states: Vec<String>,
     pub settings: Vec<String>,
     pub data: Data,

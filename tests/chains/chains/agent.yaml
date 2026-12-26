@@ -1,0 +1,338 @@
+# The example's area is the committed copy of Colophon's own (see its README).
+- id: agent.area
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - run: [validate, .]
+      expect: {exit: 0}
+    - run: [area, ., --section, links, --name, Save links]
+      expect: {exit: 0, result_file: area-links.json}
+    - run: [area, ., --section, links, --name, Save links, --surface, save-links]
+      expect: {exit: 0, result_file: area-links.json}
+
+# Without inputs of its own the field takes the control's; an empty list means none.
+- id: agent.control-inputs
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "    action: add_link\n    inputs:\n      - {name: url, label: Address, type: string}\n      - {name: title, label: Title, type: string, required: false}\n", with: "    action: add_link\n  control:\n    tool: add_link\n    inputs:\n      - {name: url, label: Address, type: string}\n      - {name: title, label: Title, type: string, required: false}\n"}
+    - run: [validate, .]
+      expect: {exit: 0}
+    - run: [area, ., --section, "links", --name, "Save links"]
+      expect: {exit: 0, result_file: area-links.json}
+    - edit: {file: catalog/links.yaml, replace: "    action: add_link\n", with: "    action: add_link\n    inputs: []\n"}
+    - run: [area, ., --section, "links", --name, "Save links"]
+      expect: {exit: 0, stdout: {not_contains: Address}}
+
+# A writer without the field is refused only where an agent may call something.
+- id: agent.everyone-says-who
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "  agent:\n    who: person\n    does: save\n    action: save\n    writes: {kind: link, fields: [url, title]}\n", with: ""}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "links.save-links  save-links: writes data on a surface where an agent may call links.add-link; add an agent field"}}
+    - edit: {file: catalog/links.yaml, replace: "    who: agent\n    does: draft\n    action: add_link\n", with: "    who: person\n    does: draft\n    action: add_link\n"}
+    - edit: {file: catalog/links.yaml, replace: "    who: agent\n    does: draft\n    action: tick_link\n", with: "    who: person\n    does: draft\n    action: tick_link\n"}
+    - run: [validate, .]
+      expect: {exit: 0}
+
+- id: agent.other-surface-says-nothing
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "  summary: Keep the ticked links.\n  surfaces: [save-links]", with: "  summary: Keep the ticked links.\n  surfaces: [library]"}
+    - edit: {file: catalog/links.yaml, replace: "  agent:\n    who: person\n    does: save\n    action: save\n    writes: {kind: link, fields: [url, title]}\n", with: ""}
+    - run: [validate, .]
+      expect: {exit: 0}
+    - edit: {file: catalog/links.yaml, replace: "  surfaces: [library]", with: "  surfaces: [library, save-links]"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "links.save-links  save-links: writes data"}}
+
+# The same action on two surfaces is two areas.
+- id: agent.surface
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "  summary: Hand the ticked links to the reading app.\n  surfaces: [save-links]", with: "  summary: Hand the ticked links to the reading app.\n  surfaces: [share-sheet]"}
+    - edit: {file: catalog/links.yaml, replace: "does: send, action: send}", with: "does: send, action: add_link}"}
+    - run: [validate, .]
+      expect: {exit: 0}
+    - run: [area, ., --section, "links", --name, "Save links"]
+      expect: {exit: 1, stdout: {not_contains: colophon}, stderr: {contains: "links.send-links: action add_link is already that of links.add-link (--surface takes the entries of one surface)"}}
+    - run: [area, ., --section, "links", --name, "Share", --surface, "share-sheet"]
+      expect:
+        exit: 0
+        result:
+          format: colophon/area/1
+          section: links
+          name: Share
+          controls: {add_link: {who: person, does: send, control: links.send, label: Send to the reading app}}
+    - run: [area, ., --section, "links", --name, "Save links", --surface, "widget"]
+      expect: {exit: 1, stdout: {not_contains: colophon}, stderr: {contains: "no entry on surface widget has an agent field"}}
+
+- id: agent.none
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "  agent:\n    who: person\n    does: save\n    action: save\n    writes: {kind: link, fields: [url, title]}\n", with: ""}
+    - edit: {file: catalog/links.yaml, replace: "  agent: {who: person, does: send, action: send}\n", with: ""}
+    - edit: {file: catalog/links.yaml, replace: "  agent:\n    who: agent\n    does: draft\n    action: add_link\n    inputs:\n      - {name: url, label: Address, type: string}\n      - {name: title, label: Title, type: string, required: false}\n", with: ""}
+    - edit: {file: catalog/links.yaml, replace: "  agent:\n    who: agent\n    does: draft\n    action: tick_link\n    inputs:\n      - {name: link, label: Link, type: string}\n      - {name: \"on\", label: Ticked, type: boolean}\n", with: ""}
+    - run: [validate, .]
+      expect: {exit: 0}
+    - run: [area, ., --section, "links", --name, "Save links"]
+      expect: {exit: 1, stdout: {not_contains: colophon}, stderr: {contains: "no entry has an agent field"}}
+
+- id: agent.same-action
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "does: send, action: send}", with: "does: send, action: save}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "links.send-links  save-links: action save is already that of links.save-links"}}
+
+# Two of the agent's actions may share a control; the agent's and the person's may not.
+- id: agent.shared-control
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "identifier: links.tick", with: "identifier: links.add"}
+    - run: [validate, .]
+      expect: {exit: 0}
+    - edit: {file: catalog/links.yaml, replace: "identifier: links.send", with: "identifier: links.add"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "links.send-links  save-links: control links.add is also that of links.add-link; one that an agent may call"}}
+
+- id: agent.person-only
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "who: person, does: send, action: send}", with: "who: agent, does: save, action: send}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "an agent may only look, draft or suggest; save needs who: person"}}
+    - edit: {file: catalog/links.yaml, replace: "does: save, action: send}", with: "does: send, action: send}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "an agent may only look, draft or suggest; send needs who: person"}}
+    - edit: {file: catalog/links.yaml, replace: "does: send, action: send}", with: "does: approve, action: send}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "an agent may only look, draft or suggest; approve needs who: person"}}
+    - edit: {file: catalog/links.yaml, replace: "does: approve, action: send}", with: "does: pay, action: send}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "an agent may only look, draft or suggest; pay needs who: person"}}
+    - edit: {file: catalog/links.yaml, replace: "does: pay, action: send}", with: "does: share, action: send}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "an agent may only look, draft or suggest; share needs who: person"}}
+    - edit: {file: catalog/links.yaml, replace: "does: share, action: send}", with: "does: remove, action: send}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "an agent may only look, draft or suggest; remove needs who: person"}}
+    - edit: {file: catalog/links.yaml, replace: "does: remove, action: send}", with: "does: suggest, action: send}"}
+    - run: [validate, .]
+      expect: {exit: 0}
+
+- id: agent.saves-nothing
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "does: send, action: send}", with: "does: look, action: send}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "look saves nothing, so data.writes must be []"}}
+    - edit: {file: catalog/links.yaml, replace: "does: look, action: send}", with: "does: draft, action: send, writes: {kind: link, fields: [sent]}}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "draft saves nothing, so data.writes must be []"}}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "draft saves nothing, so it takes no writes"}}
+
+- id: agent.closed
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "action: send}", with: "action: send, colour: red}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: ".agent.colour: unknown field"}}
+
+- id: agent.who
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "{who: person, does: send, action: send}", with: "{who: robot, does: send, action: send}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: ".agent.who: invalid value"}}
+
+- id: agent.does
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "{who: person, does: send, action: send}", with: "{who: person, does: print, action: send}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: ".agent.does: invalid value"}}
+
+- id: agent.action-required
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "{who: person, does: send, action: send}", with: "{who: person, does: send}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: ".agent: missing required field action"}}
+
+- id: agent.action-name
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "action: send}", with: "action: Send-now}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: ".agent.action: invalid action name"}}
+
+- id: agent.action-length
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "action: send}", with: "action: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "action is longer than 61 characters"}}
+
+- id: agent.identifier-required
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "identifier: links.send", with: "identifier: \"\""}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "accessibility.identifier must be 1 to 128 visible ASCII characters"}}
+
+- id: agent.identifier-visible
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "identifier: links.send", with: "identifier: links send"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "accessibility.identifier must be 1 to 128 visible ASCII characters"}}
+
+- id: agent.identifier-length
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "identifier: links.send", with: "identifier: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "accessibility.identifier must be 1 to 128 visible ASCII characters"}}
+
+- id: agent.label-required
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "label: Send to the reading app", with: "label: \"\""}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "accessibility.label must not be blank"}}
+
+- id: agent.label-line
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "label: Send to the reading app", with: "label: \"Send\\nnow\""}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "accessibility.label must be one plain line, without the control character U+000A"}}
+
+- id: agent.label-hidden
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "label: Send to the reading app", with: "label: \"Send\\u202Enow\""}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "accessibility.label must be one plain line, without the hidden character U+202E"}}
+
+- id: agent.input-name
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "name: url,", with: "name: Url,"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "input name \"Url\" must be a lowercase letter"}}
+
+- id: agent.input-twice
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "name: title,", with: "name: url,"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "agent: duplicate input url"}}
+
+- id: agent.input-type
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "label: Address, type: string", with: "label: Address, type: number"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: ".agent.inputs[0].type: invalid value"}}
+
+- id: agent.input-closed
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "label: Address, type: string", with: "label: Address, type: string, hint: Paste"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: ".agent.inputs[0].hint: unknown field"}}
+
+- id: agent.input-label
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "label: Address", with: "label: \"\\u00A0\""}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "label of input url must not be blank"}}
+
+- id: agent.choices-type
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "label: Ticked, type: boolean", with: "label: Ticked, type: boolean, choices: [yes]"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "choices require a string input: on"}}
+
+- id: agent.choices-text
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "label: Address, type: string", with: "label: Address, type: string, choices: [\"a\\tb\"]"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "choice of input url must be one plain line"}}
+
+- id: agent.writes-fields
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "fields: [url, title]}", with: "fields: []}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: ".agent.writes.fields: too few items"}}
+
+- id: agent.writes-closed
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "fields: [url, title]}", with: "fields: [url], id: 1}"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: ".agent.writes.id: unknown field"}}
+
+- id: agent.writes-text
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - edit: {file: catalog/links.yaml, replace: "kind: link, fields", with: "kind: \"li\\u200Bnk\", fields"}
+    - run: [validate, .]
+      expect: {exit: 1, stderr: {contains: "writes.kind must be one plain line"}}
+
+- id: agent.options
+  proves: [cli.area]
+  given: {fixture: ../../../examples/agent-area}
+  steps:
+    - run: [area, ., --section, "Links", --name, "Save links"]
+      expect: {exit: 1, stdout: {not_contains: colophon}, stderr: {contains: "section \"Links\" must be a lowercase letter"}}
+    - run: [area, ., --section, "my_links", --name, "Save links"]
+      expect: {exit: 1, stdout: {not_contains: colophon}, stderr: {contains: "section \"my_links\" must be a lowercase letter"}}
+    - run: [area, ., --section, "links", --name, " "]
+      expect: {exit: 1, stdout: {not_contains: colophon}, stderr: {contains: "name must not be blank"}}
+    - edit: {file: catalog/links.yaml, replace: "action: send}", with: "action: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"}
+    - run: [validate, .]
+      expect: {exit: 0}
+    - run: [area, ., --section, "l", --name, "Save links"]
+      expect: {exit: 0}
+    - run: [area, ., --section, "links", --name, "Save links"]
+      expect: {exit: 1, stdout: {not_contains: colophon}, stderr: {contains: "is longer than 64 characters; shorten the section or the action"}}
