@@ -390,7 +390,7 @@ mod tests {
     fn hidden_and_blank_are_what_colophon_says() -> Result<()> {
         let table: Value = serde_json::from_str(include_str!("../vendor/colophon-cards.json"))?;
         let listed = |name: &str| -> Vec<std::ops::RangeInclusive<u32>> {
-            let point = |s: &str| u32::from_str_radix(s, 16).unwrap_or_default();
+            let point = |s: &str| u32::from_str_radix(s, 16).expect("a code point");
             let ranges = table["characters"][name].as_array().into_iter().flatten();
             ranges
                 .filter_map(Value::as_str)
