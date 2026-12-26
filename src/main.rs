@@ -93,6 +93,9 @@ enum Command {
         /// Prefix of every tool name (`section__action`).
         #[arg(long)]
         section: String,
+        /// Section of the library it works in, such as reading.saved.
+        #[arg(long)]
+        library: Option<String>,
         /// The area's name, shown to people.
         #[arg(long)]
         name: String,
@@ -950,10 +953,16 @@ fn run(cli: Cli) -> Result<()> {
         Command::Area {
             dir,
             section,
+            library,
             name,
             surface,
         } => {
-            let area = Catalog::load(dir)?.agent_area(&section, &name, surface.as_deref())?;
+            let area = Catalog::load(dir)?.agent_area(
+                &section,
+                &name,
+                library.as_deref(),
+                surface.as_deref(),
+            )?;
             println!("{}", serde_json::to_string_pretty(&area)?);
         }
         Command::Controls {

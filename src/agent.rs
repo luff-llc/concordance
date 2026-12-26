@@ -14,6 +14,7 @@ const MAX_NAME: usize = 64;
 const MAX_ACTION: usize = MAX_NAME - "s__".len();
 const MAX_IDENTIFIER: usize = 128;
 const MAX_LINE: usize = 200;
+const MAX_WRITES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -32,6 +33,12 @@ pub enum Does {
     Draft,
     /// Leaves something the person answers.
     Suggest,
+    /// Opens the app's own page.
+    Open,
+    /// The person says no to what an agent offered.
+    Decline,
+    /// Takes back what was done.
+    Undo,
     Save,
     Send,
     Approve,
@@ -45,6 +52,9 @@ impl Does {
             Self::Look => "look",
             Self::Draft => "draft",
             Self::Suggest => "suggest",
+            Self::Open => "open",
+            Self::Decline => "decline",
+            Self::Undo => "undo",
             Self::Save => "save",
             Self::Send => "send",
             Self::Approve => "approve",
@@ -57,7 +67,7 @@ impl Does {
         matches!(self, Self::Look | Self::Draft | Self::Suggest)
     }
     fn saves_nothing(self) -> bool {
-        matches!(self, Self::Look | Self::Draft)
+        matches!(self, Self::Look | Self::Draft | Self::Open)
     }
 }
 
@@ -71,7 +81,26 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs: Option<Vec<Input>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub writes: Option<Writes>,
+    pub writes: Option<Written>,
+    /// Calling it opens a new card.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub card: bool,
+}
+
+/// One kind of record, or several.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Written {
+    One(Writes),
+    Several(Vec<Writes>),
+}
+impl Written {
+    fn list(&self) -> &[Writes] {
+        match self {
+            Self::One(one) => std::slice::from_ref(one),
+            Self::Several(list) => list,
+        }
+    }
 }
 
 /// The records a control changes, so that a replay finds the control of a change.
@@ -93,6 +122,14 @@ pub(crate) fn valid_action(s: &str) -> bool {
 fn valid_input(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_lowercase())
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// A section of a Colophon library: `reading.saved`.
+fn valid_library(s: &str) -> bool {
+    s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_'))
+        && s.split(['.', '_']).all(|part| !part.is_empty())
 }
 
 fn valid_section(s: &str) -> bool {
@@ -170,10 +207,13 @@ impl Agent {
         if self.does.saves_nothing() && !entry.data.writes.is_empty() {
             error(format!("{does} saves nothing, so data.writes must be []"));
         }
-        if self.does.open_to_agents() && self.writes.is_some() {
+        if (self.does.open_to_agents() || self.does.saves_nothing()) && self.writes.is_some() {
             error(format!(
                 "{does} changes no record the app keeps, so it takes no writes"
             ));
+        }
+        if self.card && self.who == Who::Person {
+            error("card is for an action that an agent calls".into());
         }
         if self.action.len() > MAX_ACTION {
             error(format!("action is longer than {MAX_ACTION} characters"));
@@ -192,7 +232,12 @@ impl Agent {
             }
         };
         line("accessibility.label", &entry.accessibility.label, MAX_LINE);
-        for input in self.inputs(entry) {
+        let inputs = || {
+            self.inputs(entry)
+                .iter()
+                .flat_map(|i| std::iter::once(i).chain(&i.of))
+        };
+        for input in inputs() {
             line(
                 &format!("label of input {}", input.name),
                 &input.label,
@@ -202,13 +247,20 @@ impl Agent {
                 line(&format!("choice of input {}", input.name), choice, MAX_LINE);
             }
         }
-        if let Some(writes) = &self.writes {
+        let written = self.writes.as_ref().map_or(&[][..], Written::list);
+        for writes in written {
             line("writes.kind", &writes.kind, MAX_LINE);
             for field in &writes.fields {
                 line("a field in writes", field, MAX_LINE);
             }
         }
-        for input in self.inputs(entry) {
+        if self.writes.is_some() {
+            let kinds: BTreeSet<_> = written.iter().map(|w| &w.kind).collect();
+            if !(1..=MAX_WRITES).contains(&written.len()) || kinds.len() < written.len() {
+                error(format!("writes names 1 to {MAX_WRITES} kinds, each once"));
+            }
+        }
+        for input in inputs() {
             if !valid_input(&input.name) {
                 error(format!(
                     "input name {:?} must be a lowercase letter, then letters, digits and _",
@@ -298,10 +350,22 @@ impl Catalog {
 
     /// The `colophon/area/1` document of every entry with an `agent` field, or of those on
     /// one surface. Its controls are in the order of their actions.
-    pub fn agent_area(&self, section: &str, name: &str, surface: Option<&str>) -> Result<Value> {
+    /// `library` is the section of the library it works in.
+    pub fn agent_area(
+        &self,
+        section: &str,
+        name: &str,
+        library: Option<&str>,
+        surface: Option<&str>,
+    ) -> Result<Value> {
         if !valid_section(section) {
             return fail(format!(
                 "section {section:?} must be a lowercase letter, then lowercase letters and digits"
+            ));
+        }
+        if let Some(library) = library.filter(|l| !valid_library(l)) {
+            return fail(format!(
+                "library {library:?} must be a section of a library, such as reading.saved"
             ));
         }
         if let Some(problem) = line_problem(name, MAX_LINE) {
@@ -351,9 +415,17 @@ impl Catalog {
             if let Some(writes) = &agent.writes {
                 control["writes"] = json!(writes);
             }
+            if agent.card {
+                control["card"] = json!(true);
+            }
             controls.insert(agent.action.clone(), control);
         }
-        Ok(json!({"format": FORMAT, "section": section, "name": name, "controls": controls}))
+        let mut area =
+            json!({"format": FORMAT, "section": section, "name": name, "controls": controls});
+        if let Some(library) = library {
+            area["library"] = json!(library);
+        }
+        Ok(area)
     }
 }
 
@@ -430,13 +502,13 @@ mod tests {
             }
             catalog.entries.insert(entry.id.clone(), entry.clone());
         }
-        catalog.agent_area("links", "Save links", None)?;
+        catalog.agent_area("links", "Save links", None, None)?;
         entry.id = "links.one-more".into();
         if let Some(agent) = &mut entry.agent {
             agent.action = "one_more".into();
         }
         catalog.entries.insert(entry.id.clone(), entry);
-        let refused = catalog.agent_area("links", "Save links", None);
+        let refused = catalog.agent_area("links", "Save links", None, None);
         assert!(refused.is_err_and(|e| e.to_string().starts_with("33 controls")));
         Ok(())
     }

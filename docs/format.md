@@ -230,7 +230,29 @@ The agent calls the action by name and the app lights up the control with that
 find the control that made a change.
 
 `does` says what the control does. `look`, `draft` and `suggest` change no record the app keeps, so
-they take no `writes`, and only they may be an agent's.
+they take no `writes`, and only they may be an agent's. `open` opens the app's own page: it is the
+person's, and takes no `writes` either. A control that changes two kinds of record gives `writes` as
+a list, each kind once. `decline` says no to what an agent offered and `undo` takes back what was
+done: both are the person's.
+
+Beside the types of `control.inputs`, `agent.inputs` take an `address` (a web address) and a `list`,
+so that one press brings many. `card: true` marks the action that opens a new card in a chat app:
+
+```yaml
+  agent:
+    who: agent
+    does: draft
+    action: show_links
+    card: true
+    inputs:
+      - name: links
+        label: Links
+        type: list
+        most: 50          # up to 200, which is also the default
+        of:
+          - {name: url, label: Address, type: address}
+          - {name: title, label: Title, type: string, required: false}
+```
 
 Say `who: person` where a control writes data but is not for agents. Once an agent may call
 anything on a surface, `validate` asks this of every entry there with `data.writes`, so a
@@ -243,7 +265,8 @@ concordance area examples/agent-area --section links --name "Save links"
 
 prints the `colophon/area/1` document that [Colophon](https://github.com/luff-llc/colophon)
 reads, from the entries that have the field. This area is not an area file: it may take
-entries from several, and `--surface` limits it to one surface. See the
+entries from several, and `--surface` limits it to one surface. `--library reading.saved` says which
+section of the library the area works in, since `--section` can't have a dot. See the
 [example](../examples/agent-area/README.md).
 
 ## Surfaces
