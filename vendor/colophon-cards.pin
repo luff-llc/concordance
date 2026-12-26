@@ -1,4 +1,4 @@
 repository luff-llc/colophon
 path crates/colophon-agent/cards.json
-commit PENDING
+commit e4456ad757ee91ee3fe04c13dd20af503427bbf9
 sha256 b7202e544efaf5e99c0fff366c7102ae3d6f3db04be91d087b66eb4f913de4b9
