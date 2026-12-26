@@ -88,18 +88,37 @@
             }
           }
         },
-        "inputs": {
-          "type": "array",
-          "items": {
-            "type": "object", "required": ["name", "label", "type"], "additionalProperties": false,
-            "properties": {
-              "name": {"$ref": "#/$defs/text"},
-              "label": {"$ref": "#/$defs/text"},
-              "type": {"enum": ["string", "integer", "boolean"]},
-              "required": {"type": "boolean"},
-              "choices": {"$ref": "#/$defs/nonemptyTexts"}
-            }
-          }
+        "inputs": {"$ref": "#/$defs/inputs"}
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["name", "label", "type"], "additionalProperties": false,
+        "properties": {
+          "name": {"$ref": "#/$defs/text"},
+          "label": {"$ref": "#/$defs/text"},
+          "type": {"enum": ["string", "integer", "boolean"]},
+          "required": {"type": "boolean"},
+          "choices": {"$ref": "#/$defs/nonemptyTexts"}
+        }
+      }
+    },
+    "agent": {
+      "type": "object", "required": ["who", "does", "action"], "additionalProperties": false,
+      "description": "Who may use the control and what it does, for the area document of `concordance area`. The control is accessibility.identifier and its label accessibility.label.",
+      "properties": {
+        "who": {"enum": ["agent", "person"], "description": "agent: an agent may call it and the person may press it. person: the person only."},
+        "does": {
+          "enum": ["look", "draft", "suggest", "save", "send", "approve", "pay", "share", "remove"],
+          "description": "draft changes only what is on the screen; suggest leaves something the person answers. An agent may only look, draft or suggest."
+        },
+        "action": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "inputs": {"$ref": "#/$defs/inputs", "description": "Default: control.inputs."},
+        "writes": {
+          "type": "object", "required": ["kind", "fields"], "additionalProperties": false,
+          "description": "The records the control changes. Not on look or draft.",
+          "properties": {"kind": {"$ref": "#/$defs/text"}, "fields": {"$ref": "#/$defs/nonemptyTexts"}}
         }
       }
     },
@@ -271,6 +290,7 @@
           "$ref": "#/$defs/nonemptyTexts"
         },
         "control": {"$ref": "#/$defs/control"},
+        "agent": {"$ref": "#/$defs/agent"},
         "interactions": {
           "type": "array",
           "minItems": 1,

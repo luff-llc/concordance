@@ -2,6 +2,11 @@
 
 ## 0.4.0-dev
 
+- An entry's optional `agent` field says who may use its control, an agent or only the
+  person, and what the control does. `concordance area` prints the fields as a
+  `colophon/area/1` document. On a surface where an agent may call anything, `validate`
+  refuses an entry that writes data without the field. Catalogs that let no agent call
+  anything are unchanged. See `docs/format.md` and `examples/agent-area`.
 - Platform scope: `applies_to` on entries and screens names the platforms a feature or
   screen exists on. Platforms outside it need no record or capture and read as
   not-applicable everywhere; entries outside the report target get no report row.

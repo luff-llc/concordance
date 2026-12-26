@@ -117,15 +117,7 @@ impl Control {
 
     pub(crate) fn validate(&self, entry: &str, report: &mut ValidationReport) {
         let mut error = |message: String| report.error("control", entry, "", "control", &message);
-        let mut names = BTreeSet::new();
-        for field in &self.inputs {
-            if !names.insert(&field.name) {
-                error(format!("duplicate input {}", field.name));
-            }
-            if !field.choices.is_empty() && field.kind != InputType::String {
-                error(format!("choices require a string input: {}", field.name));
-            }
-        }
+        let names = check_inputs(&self.inputs, &mut error);
         if self.stdin.is_some() && self.argv.is_none() {
             error("stdin requires a CLI argument vector".into());
         }
@@ -190,6 +182,23 @@ impl Control {
             }
         }
     }
+}
+
+/// The input names, after reporting the rules every input list follows.
+pub(crate) fn check_inputs<'a>(
+    inputs: &'a [Input],
+    error: &mut impl FnMut(String),
+) -> BTreeSet<&'a String> {
+    let mut names = BTreeSet::new();
+    for field in inputs {
+        if !names.insert(&field.name) {
+            error(format!("duplicate input {}", field.name));
+        }
+        if !field.choices.is_empty() && field.kind != InputType::String {
+            error(format!("choices require a string input: {}", field.name));
+        }
+    }
+    names
 }
 
 fn check_parameter<'a>(

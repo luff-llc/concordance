@@ -65,6 +65,7 @@ concordance ui-report path/to/catalog --captures captures
 concordance track path/to/catalog --check
 concordance track path/to/catalog --format json --today 2026-11-22 --out tracker.json
 concordance suite suite.toml --out suite.md
+concordance area path/to/catalog --section links --name "Save links"
 ```
 
 To adopt Concordance in a repository, run `concordance init` (it detects platforms and

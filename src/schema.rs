@@ -299,6 +299,7 @@ fn check(
             let (valid, what) = match pattern.as_str() {
                 Some(r"^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$") => (valid_id(text), "stable ID"),
                 Some(r"^[a-z][a-z0-9-]*$") => (valid_slug(text), "slug"),
+                Some(r"^[a-z][a-z0-9_]*$") => (crate::agent::valid_action(text), "action name"),
                 Some(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$") => (valid_date(text), "date (YYYY-MM-DD)"),
                 Some(r"^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$") => (
                     crate::tracker::valid_shared_ref(text),
