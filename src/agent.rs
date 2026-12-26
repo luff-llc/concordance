@@ -171,7 +171,9 @@ impl Agent {
             error(format!("{does} saves nothing, so data.writes must be []"));
         }
         if self.does.open_to_agents() && self.writes.is_some() {
-            error(format!("{does} changes no record the app keeps, so it takes no writes"));
+            error(format!(
+                "{does} changes no record the app keeps, so it takes no writes"
+            ));
         }
         if self.action.len() > MAX_ACTION {
             error(format!("action is longer than {MAX_ACTION} characters"));
