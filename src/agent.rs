@@ -111,15 +111,28 @@ fn hidden(c: char) -> bool {
         | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}')
 }
 
+/// Whether U+200C changes how a word with this letter looks: Arabic and its relatives, and the
+/// scripts of India. It is allowed between two of these, as in Colophon's rules.
+fn joins(c: Option<&char>) -> bool {
+    c.is_some_and(|c| {
+        c.is_alphanumeric()
+            && matches!(c, '\u{0600}'..='\u{077F}' | '\u{0860}'..='\u{08FF}' | '\u{0900}'..='\u{0DFF}')
+            || matches!(c, '\u{064B}'..='\u{0652}' | '\u{094D}' | '\u{09CD}' | '\u{0A4D}' | '\u{0ACD}'
+                | '\u{0B4D}' | '\u{0BCD}' | '\u{0C4D}' | '\u{0CCD}' | '\u{0D4D}' | '\u{0DCA}')
+    })
+}
+
 /// Why a text is not one plain line of at most `max` code points.
 fn line_problem(text: &str, max: usize) -> Option<String> {
     if text.chars().all(|c| c.is_whitespace() || c == '\u{200D}') {
         return Some("must not be blank".into());
     }
-    for c in text.chars() {
+    let all: Vec<char> = text.chars().collect();
+    for (n, &c) in all.iter().enumerate() {
+        let spelled = c == '\u{200C}' && n > 0 && joins(all.get(n - 1)) && joins(all.get(n + 1));
         let what = match c {
             c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => "control character",
-            c if hidden(c) => "hidden character",
+            c if hidden(c) && !spelled => "hidden character",
             _ => continue,
         };
         return Some(format!(
@@ -348,7 +361,12 @@ mod tests {
 
     #[test]
     fn a_line_shows_all_it_holds() {
-        for good in ["Send to the reading app", "👩\u{200D}🚀", "حفظ"] {
+        for good in [
+            "Send to the reading app",
+            "👩\u{200D}🚀",
+            "حفظ",
+            "می\u{200C}خواهم",
+        ] {
             assert_eq!(line_problem(good, MAX_LINE), None, "{good:?}");
         }
         assert_eq!(line_problem(&"é".repeat(MAX_LINE), MAX_LINE), None);
